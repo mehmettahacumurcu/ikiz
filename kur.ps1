@@ -1,5 +1,7 @@
-# ikiz kurulumu: bağımlılıklar, config, Claude MCP kaydı, güvenlik duvarı, açılışta başlatma.
-#   powershell -ExecutionPolicy Bypass -File .\kur.ps1 -Ad PC1 -Token <token> -Esler "PC2=http://192.168.1.101:7777"
+﻿# ikiz kurulumu: bağımlılıklar, config, Claude MCP kaydı, güvenlik duvarı, açılışta başlatma.
+#   İlk PC:   powershell -ExecutionPolicy Bypass -File .\kur.ps1 -Ad PC2
+#   Diğer PC: powershell -ExecutionPolicy Bypass -File .\kur.ps1 -Ad PC1 -Eslestir <ilk PC'nin IP'si>
+# Not: Windows PowerShell 5.1 bu dosyayı ancak UTF-8 BOM ile doğru okur; BOM'u silme.
 param(
     [Parameter(Mandatory = $true)][string]$Ad,
     [string]$Token = '',
@@ -11,6 +13,10 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
+function Assert-Ok($what) {
+    if ($LASTEXITCODE -ne 0) { throw "$what başarısız oldu (çıkış kodu $LASTEXITCODE). Yukarıdaki hatayı kontrol et." }
+}
+
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     Write-Host '> uv kuruluyor (astral.sh)'
     powershell -ExecutionPolicy Bypass -c 'irm https://astral.sh/uv/install.ps1 | iex'
@@ -19,13 +25,17 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 
 Write-Host '> Python bağımlılıkları'
 uv sync -p 3.12 --quiet
+Assert-Ok 'uv sync'
 
 Write-Host '> config.json ve Claude MCP kaydı'
-$kurArgs = @('--ad', $Ad, '--esler', $Esler)
+# Windows PowerShell drops empty-string arguments to native programs, so only pass what is set
+$kurArgs = @('--ad', $Ad)
+if ($Esler) { $kurArgs += @('--esler', $Esler) }
 if ($Token) { $kurArgs += @('--token', $Token) }
 if ($Eslestir) { $kurArgs += @('--eslestir', $Eslestir) }
 if ($McpYok) { $kurArgs += '--mcp-yok' }
 uv run python -m ikiz.kur @kurArgs
+Assert-Ok 'Ayar/eşleştirme'
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if ($isAdmin) {
@@ -60,6 +70,15 @@ if ($isAdmin -and (Test-Path $lnk)) {
 } else {
     Start-Process $pyw -ArgumentList '-m', 'ikiz' -WorkingDirectory $PSScriptRoot
 }
-Start-Sleep 3
-Start-Process 'http://localhost:7777'
-Write-Host 'Tamam. Claude oturumlarını yeniden başlatınca ikiz-* araçları görünür.'
+
+$deadline = (Get-Date).AddSeconds(45)
+while ((Get-Date) -lt $deadline -and -not (Get-NetTCPConnection -LocalPort 7777 -State Listen -ErrorAction SilentlyContinue)) {
+    Start-Sleep 1
+}
+if (Get-NetTCPConnection -LocalPort 7777 -State Listen -ErrorAction SilentlyContinue) {
+    Start-Process 'http://localhost:7777'
+    Write-Host 'Tamam. Claude oturumlarını yeniden başlatınca ikiz-* araçları görünür.'
+} else {
+    Write-Host '! ikiz 45 saniyede açılmadı. Hata kaydı:' -ForegroundColor Red
+    Get-Content (Join-Path $PSScriptRoot 'logs\agent.log') -Tail 30 -ErrorAction SilentlyContinue
+}
