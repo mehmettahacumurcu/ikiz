@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Ad,
     [string]$Token = '',
     [string]$Esler = '',
+    [string]$Eslestir = '',
     [switch]$AcilistaBaslatma,
     [switch]$McpYok
 )
@@ -22,6 +23,7 @@ uv sync -p 3.12 --quiet
 Write-Host '> config.json ve Claude MCP kaydı'
 $kurArgs = @('--ad', $Ad, '--esler', $Esler)
 if ($Token) { $kurArgs += @('--token', $Token) }
+if ($Eslestir) { $kurArgs += @('--eslestir', $Eslestir) }
 if ($McpYok) { $kurArgs += '--mcp-yok' }
 uv run python -m ikiz.kur @kurArgs
 
@@ -39,9 +41,9 @@ if ($isAdmin) {
 }
 
 $pyw = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
+$lnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'ikiz.lnk'
 if (-not $AcilistaBaslatma) {
     Write-Host '> Windows açılışında başlatma kısayolu'
-    $lnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'ikiz.lnk'
     $sh = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
     $sh.TargetPath = $pyw
     $sh.Arguments = '-m ikiz'
@@ -52,7 +54,12 @@ if (-not $AcilistaBaslatma) {
 Write-Host '> ikiz başlatılıyor'
 Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" |
     Where-Object { $_.CommandLine -match '-m ikiz' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-Start-Process $pyw -ArgumentList '-m', 'ikiz' -WorkingDirectory $PSScriptRoot
+# the agent must not inherit admin rights from this window: launching via explorer starts it as the normal user
+if ($isAdmin -and (Test-Path $lnk)) {
+    Start-Process explorer.exe -ArgumentList "`"$lnk`""
+} else {
+    Start-Process $pyw -ArgumentList '-m', 'ikiz' -WorkingDirectory $PSScriptRoot
+}
 Start-Sleep 3
 Start-Process 'http://localhost:7777'
 Write-Host 'Tamam. Claude oturumlarını yeniden başlatınca ikiz-* araçları görünür.'

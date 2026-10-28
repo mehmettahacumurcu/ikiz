@@ -92,7 +92,7 @@ async function boot() {
   }
   localStorage.setItem("ikiz-token", S.token);
   peers.sort((a, b) => a.name.localeCompare(b.name, "tr", { numeric: true }));
-  S.machines = peers.map((p, i) => ({ ...p, base: p.self ? location.origin : p.url, cls: i % 2 ? "pc-b" : "pc-a" }));
+  S.machines = peers.map((p, i) => ({ ...p, base: baseOf(p), cls: i % 2 ? "pc-b" : "pc-a" }));
   S.machines.forEach((m) => (S.term[m.name] = { lines: [], hist: [], hi: 0, cwd: "" }));
   S.termOn = (S.machines.find((m) => m.self) || S.machines[0]).name;
 
@@ -104,6 +104,19 @@ async function boot() {
   every(3000, pollEvents);
   every(5000, pollClaude);
   every(3000, pollView);
+  every(10000, refreshPeers);
+}
+
+// a peer whose address isn't known yet must never fall back to this page's own origin
+const baseOf = (p) => (p.self ? location.origin : p.url || "http://0.0.0.0:9");
+
+async function refreshPeers() {
+  const peers = await api({ base: "" }, "/api/peers");
+  if (peers.some((p) => !S.machines.find((m) => m.name === p.name))) return location.reload();
+  for (const p of peers) {
+    const m = S.machines.find((x) => x.name === p.name);
+    if (m.url !== p.url) { m.url = p.url; m.base = baseOf(p); renderPills(); }
+  }
 }
 
 /* ---------- polling ---------- */
@@ -138,9 +151,24 @@ async function pollEvents() {
     }
     S.seen[m.name] = r.seq;
   });
+  await renderPairs();
   S.events = S.events.slice(-400);
   $("#event-count").textContent = S.unread || "";
   if (S.view === "bildirimler") renderEvents();
+}
+
+async function renderPairs() {
+  const self = S.machines.find((m) => m.self);
+  const pending = await api(self, "/api/pairs").catch(() => []);
+  $("#pair-banner").innerHTML = pending.map((p) => `<div class="pair">
+    <span><b>${esc(p.name)}</b> (${esc(p.ip)}) bu PC'yle eşleşmek istiyor. Onaylarsan o PC token'ı alır ve iki PC birbirini tam kontrol edebilir.</span>
+    <span class="spacer"></span><button class="primary" data-pair="${esc(p.id)}" data-d="approve">Onayla</button>
+    <button class="danger" data-pair="${esc(p.id)}" data-d="reject">Reddet</button></div>`).join("");
+  $$("[data-pair]").forEach((b) => (b.onclick = async () => {
+    await post(self, `/api/pairs/${b.dataset.pair}/${b.dataset.d}`);
+    toast(b.dataset.d === "approve" ? "Eşleştirme onaylandı" : "Eşleştirme reddedildi", "", b.dataset.d === "approve" ? "success" : "warn", self);
+    renderPairs();
+  }));
 }
 
 async function pollClaude() {
@@ -184,14 +212,15 @@ function renderPills() {
   $("#machine-pills").innerHTML = S.machines.map((m) => {
     const on = S.online[m.name];
     return `<div class="pill ${m.cls}"><span class="dot ${on ? "on" : on === false ? "off" : ""}"></span><b>${esc(m.name)}</b>
-      <small>${esc(m.url.replace(/^https?:\/\//, "").replace(/:\d+$/, ""))}</small></div>`;
+      <small>${m.url ? esc(m.url.replace(/^https?:\/\//, "").replace(/:\d+$/, "")) : "aranıyor…"}</small></div>`;
   }).join("");
 }
 
 /* ---------- genel ---------- */
 function offlineCard(m) {
   return `<div class="card ${m.cls}"><div class="pc-head"><span class="tag">${esc(m.name)}</span><span class="sub">${esc(m.url)}</span></div>
-    <div class="empty">${S.online[m.name] === false ? "Ajana ulaşılamıyor. PC kapalı olabilir ya da ikiz çalışmıyor." : "Bağlanıyor…"}</div></div>`;
+    <div class="empty">${!m.url ? "Bu PC ağda aranıyor. ikiz o PC'de kurulup çalışınca kendiliğinden bağlanır."
+      : S.online[m.name] === false ? "Ajana ulaşılamıyor. PC kapalı olabilir ya da ikiz çalışmıyor." : "Bağlanıyor…"}</div></div>`;
 }
 
 function renderGenel() {
@@ -600,7 +629,6 @@ async function mountSetup() {
   const self = S.machines.find((m) => m.self);
   let info;
   try { info = await api(self, "/api/setup"); } catch (e) { $("#view").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-  const peerArgs = S.machines.map((m) => `${m.name}=${m.url}`);
   const mcpCmds = S.machines.map((m) =>
     `claude mcp add --scope user --transport http ikiz-${m.name.toLowerCase()} ${m.url}/mcp --header "Authorization: Bearer ${info.token}"`).join("\n");
   const code = (txt) => `<div class="codebox">${esc(txt)}<button class="sm copy">Kopyala</button></div>`;
@@ -616,7 +644,8 @@ async function mountSetup() {
     </div>
     <div class="card" style="margin-top:16px"><h2>Yeni PC ekle / diğer PC'yi kur</h2>
       <p class="muted" style="margin-top:0">Diğer PC'de PowerShell aç ve çalıştır (<code>-Ad</code> o PC'nin adı, IP'leri kontrol et):</p>
-      ${code(`git clone https://github.com/mehmettahacumurcu/ikiz.git C:\\ikiz\ncd C:\\ikiz\npowershell -ExecutionPolicy Bypass -File .\\kur.ps1 -Ad PC1 -Token ${info.token} -Esler "${peerArgs.join(",")}"`)}
+      ${code(`git clone https://github.com/mehmettahacumurcu/ikiz.git C:\\ikiz\ncd C:\\ikiz\npowershell -ExecutionPolicy Bypass -File .\\kur.ps1 -Ad PC1 -Eslestir ${info.url.replace(/^https?:\/\//, "").replace(/:\d+$/, "")}`)}
+      <p class="faint" style="margin-top:0">Komut çalışınca bu panelin üstünde "eşleşmek istiyor" bandı çıkar; <b>Onayla</b>'ya basınca token o PC'ye kendiliğinden geçer.</p>
       <h3>Claude'a iki PC'yi de ver (MCP)</h3>
       <p class="muted" style="margin-top:0"><code>kur.ps1</code> bunu otomatik yapar. Elle yapmak istersen <b>her iki PC'de</b> çalıştır, sonra Claude oturumlarını yeniden başlat:</p>
       ${code(mcpCmds)}

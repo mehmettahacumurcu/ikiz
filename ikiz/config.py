@@ -66,5 +66,7 @@ CFG = load()
 def peer_by_name(name):
     for p in CFG["peers"]:
         if p["name"].lower() == str(name).lower():
+            if not p.get("url"):
+                raise KeyError(f"{p['name']} henüz ağda bulunamadı (ajanı çalışıyor mu?)")
             return p
     raise KeyError(f"Bilinmeyen PC: {name}. Tanımlı olanlar: {[p['name'] for p in CFG['peers']]}")

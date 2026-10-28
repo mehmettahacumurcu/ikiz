@@ -172,6 +172,11 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 .toast .b { color: var(--muted); font-size: 12.5px; margin-top: 2px; white-space: pre-wrap; max-height: 5em; overflow: hidden; }
 @keyframes slide { from { transform: translateY(10px); opacity: 0; } }
 
+/* ---- pairing ---- */
+.pair { display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin-bottom: 16px; border-radius: var(--radius);
+  background: #f2b33d14; border: 1px solid #f2b33d66; }
+.pair b { color: var(--warn); }
+
 /* ---- misc ---- */
 .kv { display: grid; grid-template-columns: 140px 1fr; gap: 6px 12px; font-size: 13px; }
 .kv > :nth-child(odd) { color: var(--muted); }

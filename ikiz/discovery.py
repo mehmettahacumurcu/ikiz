@@ -43,10 +43,10 @@ def _listen():
             continue
         if msg.get("ikiz") != 1 or msg.get("tag") != _tag() or msg.get("name") == CFG["name"]:
             continue
-        _seen(msg["name"], f"http://{ip}:{msg.get('port', 7777)}")
+        remember(msg["name"], f"http://{ip}:{msg.get('port', 7777)}")
 
 
-def _seen(name, url):
+def remember(name, url):
     for p in CFG["peers"]:
         if p["name"].lower() == name.lower():
             if p["url"] != url:

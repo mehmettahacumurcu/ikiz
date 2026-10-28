@@ -2,13 +2,15 @@
 import asyncio
 import contextlib
 import os
+import secrets
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, audio, claude, deskflow, discovery, files, llm
@@ -33,6 +35,8 @@ class PeerWatch:
         if self.tick % 5:
             return
         for p in CFG["peers"]:
+            if not p.get("url"):
+                continue
             try:
                 ok = httpx.get(f"{p['url']}/api/hello", timeout=2).status_code == 200
             except httpx.HTTPError:
@@ -50,6 +54,10 @@ peer_watch.__name__ = "peers"
 
 @contextlib.asynccontextmanager
 async def lifespan(_app):
+    # DHCP may have given this PC an address a peer used to have; never talk to ourselves as a peer
+    for p in CFG["peers"]:
+        if p.get("url") and urlsplit(p["url"]).hostname in (lan_ip(), "127.0.0.1", "localhost"):
+            p["url"] = ""
     sampler.add_watcher(claude.watch)
     sampler.add_watcher(peer_watch)
     sampler.start()
@@ -69,7 +77,8 @@ for route in mcp.streamable_http_app().routes:
 @app.middleware("http")
 async def auth(request: Request, call_next):
     path = request.url.path
-    if request.method != "OPTIONS" and (path.startswith("/api") or path.startswith("/mcp")) and path not in PUBLIC:
+    public = path in PUBLIC or path == "/api/pair" or path.startswith("/api/pair/")
+    if request.method != "OPTIONS" and (path.startswith("/api") or path.startswith("/mcp")) and not public:
         header = request.headers.get("authorization", "")
         token = header.removeprefix("Bearer ").strip() or request.query_params.get("token", "")
         if token != CFG["token"]:
@@ -289,6 +298,70 @@ async def llm_chat(body: dict):
     r = await llm.chat(body["messages"], body.get("max_tokens", 512))
     r["seconds"] = round(time.time() - started, 2)
     return r
+
+
+# ---- pairing --------------------------------------------------------------
+# A new PC asks to join (public), someone approves it in this panel (authenticated), and only then
+# does the new PC receive the token, once.
+
+pairs = {}
+
+
+@app.post("/api/pair")
+async def pair_request(body: dict, request: Request):
+    if sum(p["state"] == "pending" for p in pairs.values()) >= 3:
+        raise HTTPException(429, "Bekleyen çok fazla istek var")
+    pid = secrets.token_urlsafe(9)
+    pairs[pid] = {"id": pid, "name": str(body.get("name", "?"))[:32], "ip": request.client.host,
+                  "port": int(body.get("port", 7777)), "state": "pending", "ts": time.time()}
+    bus.emit("pair", f"{pairs[pid]['name']} eşleşmek istiyor", f"{request.client.host} · panelden onayla", "warn")
+    return {"id": pid}
+
+
+@app.get("/api/pair/{pid}")
+async def pair_poll(pid: str):
+    p = pairs.get(pid)
+    if not p:
+        raise HTTPException(404, "İstek yok ya da süresi doldu")
+    if p["state"] != "approved":
+        return {"state": p["state"]}
+    del pairs[pid]
+    return {"state": "approved", "token": CFG["token"], "name": CFG["name"], "port": CFG["port"]}
+
+
+@app.get("/api/pairs")
+async def pair_list():
+    now = time.time()
+    for pid in [k for k, v in pairs.items() if now - v["ts"] > 600]:
+        del pairs[pid]
+    return [p for p in pairs.values() if p["state"] == "pending"]
+
+
+@app.post("/api/pairs/{pid}/{decision}")
+async def pair_decide(pid: str, decision: str):
+    p = pairs[pid]
+    p["state"] = "approved" if decision == "approve" else "rejected"
+    if p["state"] == "approved":
+        discovery.remember(p["name"], f"http://{p['ip']}:{p['port']}")
+    return p
+
+
+# ---- MCP relay ------------------------------------------------------------
+# Claude registers peers as http://127.0.0.1:7777/peer/<name>/mcp, so their MCP address never goes
+# stale; this forwards to wherever discovery last saw that PC.
+
+@app.api_route("/peer/{name}/mcp", methods=["GET", "POST", "DELETE"])
+async def mcp_relay(name: str, request: Request):
+    header = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    if header != CFG["token"]:
+        return JSONResponse({"error": "Yetkisiz: token yanlış"}, status_code=401)
+    peer = peer_by_name(name)
+    keep = ("accept", "content-type", "authorization", "mcp-session-id", "mcp-protocol-version", "last-event-id")
+    headers = {k: v for k, v in request.headers.items() if k.lower() in keep}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=None)) as c:
+        r = await c.request(request.method, f"{peer['url']}/mcp", content=await request.body(), headers=headers)
+    out = {k: v for k, v in r.headers.items() if k.lower() in ("content-type", "mcp-session-id")}
+    return Response(r.content, status_code=r.status_code, headers=out)
 
 
 # ---- setup ----------------------------------------------------------------
