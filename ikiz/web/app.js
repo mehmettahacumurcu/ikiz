@@ -616,7 +616,7 @@ async function mountSetup() {
     </div>
     <div class="card" style="margin-top:16px"><h2>Yeni PC ekle / diğer PC'yi kur</h2>
       <p class="muted" style="margin-top:0">Diğer PC'de PowerShell aç ve çalıştır (<code>-Ad</code> o PC'nin adı, IP'leri kontrol et):</p>
-      ${code(`git clone https://github.com/mehmettahacumurcu/ikiz.git D:\\dev\\ikiz\ncd D:\\dev\\ikiz\npowershell -ExecutionPolicy Bypass -File .\\kur.ps1 -Ad PC1 -Token ${info.token} -Esler "${peerArgs.join(",")}"`)}
+      ${code(`git clone https://github.com/mehmettahacumurcu/ikiz.git C:\\ikiz\ncd C:\\ikiz\npowershell -ExecutionPolicy Bypass -File .\\kur.ps1 -Ad PC1 -Token ${info.token} -Esler "${peerArgs.join(",")}"`)}
       <h3>Claude'a iki PC'yi de ver (MCP)</h3>
       <p class="muted" style="margin-top:0"><code>kur.ps1</code> bunu otomatik yapar. Elle yapmak istersen <b>her iki PC'de</b> çalıştır, sonra Claude oturumlarını yeniden başlat:</p>
       ${code(mcpCmds)}
