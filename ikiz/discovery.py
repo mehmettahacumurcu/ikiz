@@ -1,0 +1,64 @@
+"""LAN auto-discovery: agents broadcast a beacon every few seconds, so peers keep finding each other
+even when DHCP hands out new IPs. Only agents sharing the same token (compared by hash) are accepted."""
+import hashlib
+import json
+import socket
+import threading
+import time
+
+from .config import CFG, save
+from .events import bus
+
+PORT = 7779
+
+
+def _tag():
+    return hashlib.sha256(CFG["token"].encode()).hexdigest()[:12]
+
+
+def _beacon():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        while True:
+            msg = json.dumps({"ikiz": 1, "name": CFG["name"], "port": CFG["port"], "tag": _tag()}).encode()
+            try:
+                s.sendto(msg, ("255.255.255.255", PORT))
+            except OSError:
+                pass
+            time.sleep(5)
+
+
+def _listen():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(("0.0.0.0", PORT))
+    except OSError:
+        return
+    while True:
+        data, (ip, _) = s.recvfrom(2048)
+        try:
+            msg = json.loads(data)
+        except ValueError:
+            continue
+        if msg.get("ikiz") != 1 or msg.get("tag") != _tag() or msg.get("name") == CFG["name"]:
+            continue
+        _seen(msg["name"], f"http://{ip}:{msg.get('port', 7777)}")
+
+
+def _seen(name, url):
+    for p in CFG["peers"]:
+        if p["name"].lower() == name.lower():
+            if p["url"] != url:
+                old, p["url"] = p["url"], url
+                save(CFG)
+                bus.emit("peer", f"{name} yeni adreste bulundu", f"{old} → {url}")
+            return
+    CFG["peers"].append({"name": name, "url": url})
+    save(CFG)
+    bus.emit("peer", f"Yeni PC bulundu: {name}", url, "success")
+
+
+def start():
+    threading.Thread(target=_beacon, daemon=True, name="discovery-beacon").start()
+    threading.Thread(target=_listen, daemon=True, name="discovery-listen").start()

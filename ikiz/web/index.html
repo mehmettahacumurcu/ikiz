@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ikiz</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='7' width='12' height='18' rx='3' fill='%238b7cf6'/%3E%3Crect x='17' y='7' width='12' height='18' rx='3' fill='%2322c3a6'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <aside class="nav">
+    <div class="brand"><span class="logo"><i></i><i></i></span>ikiz</div>
+    <nav id="menu">
+      <a href="#genel" data-view="genel">Genel bakış</a>
+      <a href="#claude" data-view="claude">Claude <b class="count" id="claude-count"></b></a>
+      <a href="#dosyalar" data-view="dosyalar">Dosyalar</a>
+      <a href="#terminal" data-view="terminal">Terminal</a>
+      <a href="#klavye" data-view="klavye">Klavye / Mouse</a>
+      <a href="#ses" data-view="ses">Ses</a>
+      <a href="#llm" data-view="llm">LLM</a>
+      <a href="#bildirimler" data-view="bildirimler">Bildirimler <b class="count" id="event-count"></b></a>
+      <a href="#kurulum" data-view="kurulum">Kurulum</a>
+    </nav>
+    <div class="machines" id="machine-pills"></div>
+  </aside>
+
+  <main>
+    <header class="top">
+      <h1 id="view-title">Genel bakış</h1>
+      <div class="top-actions">
+        <button class="ghost" id="notif-btn" title="Masaüstü bildirimlerini aç">🔔 Bildirimler kapalı</button>
+      </div>
+    </header>
+    <section id="view"></section>
+  </main>
+
+  <div id="toasts"></div>
+
+  <dialog id="token-dialog">
+    <form method="dialog">
+      <h2>Bağlantı anahtarı</h2>
+      <p>Bu paneli başka bir cihazdan açtın. Ajanın token'ını gir (PC'de <code>config.json</code> içinde, ya da panelin Kurulum sayfasında).</p>
+      <input id="token-input" autocomplete="off" placeholder="token" required>
+      <menu><button value="ok" class="primary">Bağlan</button></menu>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
