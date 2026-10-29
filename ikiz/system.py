@@ -125,7 +125,8 @@ class Sampler:
             proc = self._procs.get(p.pid) or p
             try:
                 cpu = proc.cpu_percent(None)
-                mem = p.info["memory_info"].rss if p.info["memory_info"] else 0
+                mi = p.info.get("memory_info")
+                mem = mi.rss if mi else 0
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
             seen[p.pid] = proc

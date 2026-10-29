@@ -55,7 +55,8 @@ def start():
     exe = Path(CFG["deskflow_dir"]) / "deskflow.exe"
     if not exe.exists():
         raise FileNotFoundError(f"Deskflow bulunamadı: {exe}")
-    if not _procs():
+    # the daemon runs as a service on its own; the GUI is what starts the core
+    if not any((p.info["name"] or "").lower() == "deskflow.exe" for p in _procs()):
         subprocess.Popen([str(exe)], cwd=exe.parent, creationflags=subprocess.DETACHED_PROCESS)
     return status()
 

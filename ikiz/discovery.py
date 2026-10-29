@@ -1,10 +1,13 @@
 """LAN auto-discovery: agents broadcast a beacon every few seconds, so peers keep finding each other
 even when DHCP hands out new IPs. Only agents sharing the same token (compared by hash) are accepted."""
 import hashlib
+import ipaddress
 import json
 import socket
 import threading
 import time
+
+import psutil
 
 from .config import CFG, save
 from .events import bus
@@ -16,16 +19,31 @@ def _tag():
     return hashlib.sha256(CFG["token"].encode()).hexdigest()[:12]
 
 
+def _broadcasts():
+    """(local ip, broadcast address) for every IPv4 interface. 255.255.255.255 alone leaves Windows only through
+    one adapter, which may be a VirtualBox/WSL one instead of the LAN, so each interface gets its own beacon."""
+    out = []
+    for addrs in psutil.net_if_addrs().values():
+        for a in addrs:
+            if a.family != socket.AF_INET or not a.netmask or a.address.startswith(("127.", "169.254.")):
+                continue
+            net = ipaddress.IPv4Network(f"{a.address}/{a.netmask}", strict=False)
+            out.append((a.address, str(net.broadcast_address)))
+    return out
+
+
 def _beacon():
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        while True:
-            msg = json.dumps({"ikiz": 1, "name": CFG["name"], "port": CFG["port"], "tag": _tag()}).encode()
+    while True:
+        msg = json.dumps({"ikiz": 1, "name": CFG["name"], "port": CFG["port"], "tag": _tag()}).encode()
+        for ip, bcast in _broadcasts():
             try:
-                s.sendto(msg, ("255.255.255.255", PORT))
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                    s.bind((ip, 0))
+                    s.sendto(msg, (bcast, PORT))
             except OSError:
                 pass
-            time.sleep(5)
+        time.sleep(5)
 
 
 def _listen():
