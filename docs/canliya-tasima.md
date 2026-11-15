@@ -238,6 +238,9 @@ Bu adım Claude'a ikiz MCP'si üzerinden yaptırılacaksa `-Bekci` eklenmeli.
       ve bir tuşa basınca kapanıyor.
 - [ ] Model çalışırken LLM görünümünün üstünde canlı kart görünüyor: durum, üretim ve prompt t/s, token, context,
       son 3 dakikanın grafiği. PC1+PC2'de iki GPU da kartta. Genel bakışta PC kartında tek satır özet.
+      "son cevap" altında cevabı isteyen uygulama yazıyor (ör. goose@PC1). "proxy dışı" yazıyorsa o uygulama modele
+      ikiz'in aracısı üzerinden değil doğrudan bağlı: uygulamayı panelden yeniden aç (taşımadan önce açılmış
+      pencereler böyledir).
 - [ ] LLM → İstekler: "istekleri kaydet"i aç, bir sohbet uygulamasından yaz. İstek listede görünüyor; ayrıntıda
       sistem talimatı, araçlar, mesajlar, cevap ve token sayıları var. Kayıtta token ya da API anahtarı geçmiyor.
 - [ ] PC'yi yeniden başlatınca ajan Başlangıç kısayoluyla açılıyor (kısayol değişmedi).

@@ -90,12 +90,16 @@ def base_url(pc, port, client):
     except KeyError:
         return server_url(pc, port)
     hit = _probe_cache.get(agent)
-    if not hit or time.time() - hit[1] > 60:
-        try:
-            r = httpx.get(f"{agent}/llm/probe/health", timeout=3)
-            ok = r.headers.get("x-ikiz-proxy") == "1"
-        except httpx.HTTPError:
-            ok = False
+    # a "no" is kept briefly: a harness opened during a slow moment would otherwise bypass the proxy for good
+    if not hit or time.time() - hit[1] > (60 if hit[0] else 10):
+        ok = False
+        for wait in (4, 8):
+            try:
+                r = httpx.get(f"{agent}/llm/probe/health", timeout=wait)
+                ok = r.headers.get("x-ikiz-proxy") == "1"
+                break  # an answer without the header: an older agent, no point asking again
+            except httpx.HTTPError:
+                continue
         hit = _probe_cache[agent] = (ok, time.time())
     return f"{agent}/llm/{client}" if hit[0] else server_url(pc, port)
 
@@ -165,9 +169,13 @@ async def proxy(client: str, path: str, request: Request):
                 acc.feed(chunk)
                 yield chunk
         finally:
-            await up.aclose()
+            # record first: when the caller hangs up (some close right after [DONE]) this generator is cancelled, and
+            # an await here would be cancelled too, skipping everything after it
             inflight.pop(rid, None)
-            _finish(meta, req, acc, up.status_code)
+            try:
+                _finish(meta, req, acc, up.status_code)
+            finally:
+                await up.aclose()
 
     return StreamingResponse(relay(), up.status_code, headers=passthru)
 
@@ -240,7 +248,7 @@ def _finish(meta, req, acc, status):
         "prompt_ms": _num(t.get("prompt_ms"), 0), "predicted_ms": _num(t.get("predicted_ms"), 0),
         "ms": round((end - meta["t"]) * 1000), "status": status,
     }
-    recent.append({"client": meta["client"], "t": end, **stats})
+    recent.append({"client": meta["client"], "t": end, "src": "proxy", **stats})
     if not log_on():
         return
     msgs = req.get("messages") or []
@@ -344,6 +352,54 @@ def requests_clear():
     return {"ok": True}
 
 
+# ---- answers that did not pass through the proxy ---------------------------------------
+# A harness may talk to llama-server directly (opened before its agent had this proxy, or pointed at the port by
+# hand). llama-server still writes each answer's timings to its log; live() adds those it has not seen through the
+# proxy, so "last answer" is right whoever asked.
+
+_TIMING = re.compile(r"task (\d+) \|\s+(prompt eval|eval) time =\s*([\d.]+) ms /\s*(\d+) tokens"
+                     r"[^\n]*?([\d.]+) tokens per second")
+_log_seen = set()  # task ids already accounted for
+_log_state = {"path": None}
+
+
+def _log_answers():
+    e = llm.procs.get("server") or {}
+    path = e.get("log")
+    if not path:
+        return
+    try:
+        p = Path(path)
+        size, mtime = p.stat().st_size, p.stat().st_mtime
+        with open(p, "rb") as f:
+            f.seek(max(0, size - 96 * 1024))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return
+    tasks = {}
+    for m in _TIMING.finditer(text):
+        tasks.setdefault(int(m[1]), {})["p" if m[2] == "prompt eval" else "g"] = (float(m[3]), int(m[4]), float(m[5]))
+    done = sorted(t for t, d in tasks.items() if "p" in d and "g" in d)
+    if _log_state["path"] != path:  # first look at this server's log (agent start, new model): only its newest answer
+        _log_state["path"] = path
+        _log_seen.clear()
+        _log_seen.update(done[:-1] if not recent else done)
+    if inflight or time.time() - mtime < 3:
+        return  # a proxied answer may be finishing: its log lines come just before its last chunk
+    for t in done:
+        if t in _log_seen:
+            continue
+        _log_seen.add(t)
+        (pms, pn, pps), (gms, gn, gps) = tasks[t]["p"], tasks[t]["g"]
+        if any(r.get("prompt_n") == pn and r.get("predicted_n") == gn for r in recent):
+            continue  # came through the proxy
+        recent.append({"client": None, "t": mtime, "src": "log", "prompt_n": pn, "cache_n": None,
+                       "predicted_n": gn, "pp_tps": _num(pps), "tg_tps": _num(gps), "prompt_ms": _num(pms, 0),
+                       "predicted_ms": _num(gms, 0), "ms": round(pms + gms), "status": 200})
+    if len(_log_seen) > 5000:
+        _log_seen.intersection_update(done)
+
+
 # ---- live figures ----------------------------------------------------------------
 
 _prev = {}  # slot id -> recent samples (time, task id, decoded, tokens in context)
@@ -365,6 +421,8 @@ def _slot_fields(s):
 async def live():
     """What the model on this PC is doing now: state, prompt/generation speed, tokens, context, recent answers."""
     info = await asyncio.to_thread(llm.server_info)
+    if info.get("running"):
+        await asyncio.to_thread(_log_answers)
     out = {"pc": CFG["name"], "t": time.time(), "log": log_on(), **{k: info.get(k) for k in (
         "running", "healthy", "model_id", "model_name", "profile", "profile_label", "ctx", "rpc", "thinking")}}
     now = time.time()

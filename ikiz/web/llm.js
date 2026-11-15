@@ -1231,7 +1231,7 @@ function llmLiveCard(d) {
     <div class="row llm-lc-h"><span class="dot ${d.healthy ? "on" : ""}"></span><b>${esc(d.model_name || d.model_id)}</b>${llmPlace(d)}
       <span class="small faint">${esc(d.profile_label || "")}</span><span class="spacer"></span>${llmLiveState(d)}</div>
     <div class="llm-lc-grid">
-      <div><div class="k">Üretim</div><div class="v">${tps(d.state === "gen" ? d.tg_tps : l.tg_tps)}<small> t/s</small></div><div class="s">${d.state === "gen" ? "şu an" : "son cevap"}</div></div>
+      <div><div class="k">Üretim</div><div class="v">${tps(d.state === "gen" ? d.tg_tps : l.tg_tps)}<small> t/s</small></div><div class="s">${d.state === "gen" ? "şu an" : `son cevap${l.t ? ` · ${l.client ? esc(l.client) : "proxy dışı"} · ${new Date(l.t * 1000).toLocaleTimeString("tr-TR")}` : ""}`}</div></div>
       ${d.state === "prompt" ? `<div><div class="k">Prompt işleme</div><div class="v">${tps(d.pp_tps)}<small> t/s</small></div><div class="s">şu an · ${ktok(d.prompt_done)} token işlendi${d.cached ? ` (${ktok(d.cached)} önbellekten)` : ""}</div></div>`
         : `<div><div class="k">Prompt işleme</div><div class="v">${tps(l.pp_tps)}<small> t/s</small></div><div class="s">son cevap${l.prompt_n != null ? ` · ${ktok(l.prompt_n)} token` : ""}${l.cache_n ? ` (+${ktok(l.cache_n)} önbellek)` : ""}</div></div>`}
       <div><div class="k">Üretilen</div><div class="v">${ktok(d.state === "gen" ? d.decoded : l.predicted_n)}<small> token</small></div><div class="s">${d.state === "gen" ? "bu cevapta" : "son cevapta"}</div></div>

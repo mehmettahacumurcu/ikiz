@@ -316,7 +316,7 @@ def launch(hid, model_pc, port, model_id, ctx=None, session=None, folder=None, p
     CFG["llm"]["harness"] = hid
     _remember_dir(cwd)
     _log_launch({"h": hid, "dir": str(cwd), "model": model_id, "profile": profile, "model_pc": model_pc, "ctx": ctx,
-                 "sid": session, "t": time.time()})
+                 "sid": session, "endpoint": base, "t": time.time()})
     # the agent runs in the background, so Windows may leave the new window behind the browser: find it (with
     # Windows Terminal as the default terminal it is WT's window, not our child's) and bring it forward
     win = winfront.front_after_launch(before)
