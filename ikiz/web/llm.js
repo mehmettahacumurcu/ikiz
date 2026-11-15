@@ -1,6 +1,7 @@
 "use strict";
 /* LLM view: local models on the home PCs (llama.cpp). Loaded before app.js; uses its helpers ($, esc, api, post,
-   toast, md, S...) only at call time. Tabs: Sohbet (chats + history), Modeller (catalog), Kurulum (engine per PC). */
+   toast, md, S...) only at call time. Tabs: Sohbet (chats + history), Modeller (catalog), İstekler (request log of a
+   PC's model), Kurulum (engine per PC). Live figures of the running models sit above the tabs. */
 
 const L = {
   tab: "sohbet", cat: {}, catAt: 0, chats: [], chatsAt: 0, cur: null, curPc: null, stream: null,
@@ -88,16 +89,18 @@ function llmRunning() {
 
 /* ---------- mount / tabs ---------- */
 function mountLlm(args = []) {
-  if (["sohbet", "modeller", "kurulum"].includes(args[0])) L.tab = args[0];
+  if (["sohbet", "modeller", "istekler", "kurulum"].includes(args[0])) L.tab = args[0];
   $("#view").className = "llmv";
   $("#view").innerHTML = `
     <div class="llm-top">
       <div class="llm-tabs">
-        <button data-tab="sohbet">Sohbet</button><button data-tab="modeller">Modeller</button><button data-tab="kurulum">Kurulum</button>
+        <button data-tab="sohbet">Sohbet</button><button data-tab="modeller">Modeller</button><button data-tab="istekler">İstekler</button><button data-tab="kurulum">Kurulum</button>
       </div>
       <div class="llm-run" id="llm-run"></div>
     </div>
+    <div id="llm-live"></div>
     <div id="llm-body"></div>`;
+  LV.next = {}; // fresh figures at once
   $$(".llm-tabs button").forEach((b) => (b.onclick = () => llmTab(b.dataset.tab)));
   llmTab(L.tab);
   llmLoadCatalogs(true).then(() => { if (S.view === "llm") llmRender(); });
@@ -111,6 +114,7 @@ function llmTab(t) {
   body.className = `llm-${t}`;
   delete body.dataset.html;
   if (t === "sohbet") llmMountChat();
+  else if (t === "istekler") llmMountRequests();
   else body.innerHTML = "";
   llmRender();
 }
@@ -131,8 +135,10 @@ function updateLlm() {
 
 function llmRender() {
   llmRenderRunning();
+  llmRenderLive();
   if (L.tab === "kurulum") llmRenderSetup();
   else if (L.tab === "modeller") llmRenderModels();
+  else if (L.tab === "istekler") llmLoadRequests(false);
   else llmRenderChatChrome();
 }
 
@@ -267,7 +273,9 @@ function llmRenderModels() {
         <select id="llm-open-pc" title="Uygulama hangi PC'de açılsın">${S.machines.map((m) => `<option>${esc(m.name)}</option>`).join("")}</select>
         <span class="small">PC'sinde,</span>
         <button class="sm llm-dirbtn" id="llm-open-dir" title="Sohbet uygulamasının çalışacağı klasör (o PC'de); dosya araçları burada çalışır"></button>
-        <span class="small">klasöründe açılsın</span><span class="llm-open-hint" id="llm-open-hint"></span>
+        <span class="small">klasöründe açılsın</span>
+        <label class="small" title="Modele gelen istekleri (sistem talimatı, araçlar, mesajlar, cevap) tam metniyle sakla; LLM → İstekler'de görünür. Model çalışırken de açılıp kapatılabilir."><input type="checkbox" id="llm-open-log"> istekleri kaydet</label>
+        <span class="llm-open-hint" id="llm-open-hint"></span>
         <div class="llm-dirnote small" id="llm-open-dirnote"></div>
       </div><div class="llm-cat"></div>`;
     $$("[data-f]", body).forEach((b) => (b.onclick = () => { L.filter = b.dataset.f; body.innerHTML = ""; llmRenderModels(); }));
@@ -278,6 +286,8 @@ function llmRenderModels() {
       post(mach(pref.pc), "/api/llm/harness/default", { harness: pref.harness }).catch(() => {}); // remembered on the PC too
     };
     $("#llm-open-pc").onchange = (e) => { llmOpenPref().pc = e.target.value; llmSaveOpenPref(); llmRenderOpenBar(); };
+    $("#llm-open-log").checked = !!llmOpenPref().log;
+    $("#llm-open-log").onchange = (e) => { llmOpenPref().log = e.target.checked; llmSaveOpenPref(); };
     $("#llm-open-dir").onclick = async () => {
       const pref = llmOpenPref(), dir = await llmPickDir(pref.pc, llmPrefDir(pref.pc));
       if (dir === null) return;
@@ -564,7 +574,8 @@ async function llmStart(x, p, ctx, thinking, open) {
   const pref = llmOpenPref(), harness = open?.harness || pref.harness, hpc = open?.hpc || pref.pc;
   const where = harness === "panel" ? "" : ` · hazır olunca ${hpc}'de ${harness} açılacak`;
   toast("Model başlatılıyor", `${x.name} · ${p.label} · ${kctx(ctx)} context${where}`, "info", m);
-  S.llm[p.host] = { ...S.llm[p.host], server: await post(m, "/api/llm/start", { model_id: x.id, profile_id: p.id, ctx, thinking }) };
+  S.llm[p.host] = { ...S.llm[p.host], server: await post(m, "/api/llm/start", { model_id: x.id, profile_id: p.id, ctx, thinking, log_requests: !!pref.log }) };
+  LV.next[p.host] = 0;
   if (harness === "panel") return llmOpenNewChat({ pc: p.host, model_id: x.id });
   pollView();
   // wait until the model answers, then open the harness pointed at it
@@ -1129,4 +1140,205 @@ async function llmDebate() {
     });
   } catch (e) { if (e.name !== "AbortError") err = e.message; }
   await llmFinish(store, err);
+}
+
+/* ---------- live figures: what each PC's model is doing (state, tokens/s, context) ---------- */
+// /api/llm/live is asked ~once a second while a model works, every few seconds while it idles, rarely when a PC has
+// none; only while the LLM or overview view is on screen.
+const LV = { data: {}, next: {}, busy: {}, hist: {} };
+const LIVE_SPAN = 180 * 1000; // sparkline: last 3 minutes
+
+async function llmLiveTick() {
+  if (typeof S === "undefined" || !S.machines || document.hidden || !["llm", "genel"].includes(S.view)) return;
+  const now = Date.now();
+  await Promise.all(S.machines.map(async (m) => {
+    if (S.online[m.name] === false || LV.busy[m.name] || (LV.next[m.name] || 0) > now) return;
+    LV.busy[m.name] = true;
+    try {
+      const d = await api(m, "/api/llm/live", { timeout: 4000 });
+      LV.data[m.name] = d;
+      const active = ["gen", "prompt", "loading"].includes(d.state);
+      LV.next[m.name] = Date.now() + (active ? 900 : d.running ? 2500 : 10000);
+      const h = (LV.hist[m.name] ||= []);
+      if (d.running) h.push({ t: now, v: d.state === "gen" ? d.tg_tps || 0 : 0 });
+      while (h.length && h[0].t < now - LIVE_SPAN) h.shift();
+    } catch (e) {
+      LV.next[m.name] = Date.now() + (e.status === 404 ? 60000 : 8000); // 404: an agent without this feature
+      if (e.status === 404) LV.data[m.name] = null;
+    } finally { LV.busy[m.name] = false; }
+  }));
+  llmRenderLive();
+}
+setInterval(llmLiveTick, 1000);
+
+const LIVE_STATE = { gen: "üretiyor", prompt: "prompt işliyor", idle: "boşta", loading: "yükleniyor", off: "kapalı" };
+const tps = (v) => (v == null ? "–" : v >= 100 ? Math.round(v) : v.toFixed(1));
+const ktok = (n) => (n == null ? "–" : n >= 10000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+const llmPlace = (d) => [d.pc, ...(d.rpc || [])].map((n) => `<span class="badge ${mach(n)?.cls || ""}">${esc(n)}</span>`).join("+");
+// the model whose GPU-sharing helper `pc` is (an RPC profile on another PC)
+const llmHelperOf = (pc) => Object.values(LV.data).find((d) => d?.running && d.pc !== pc && (d.rpc || []).includes(pc));
+
+function llmLiveState(d) {
+  const st = LIVE_STATE[d.state] || d.state || "";
+  if (d.state === "gen") return `<b class="ok">${st} ${tps(d.tg_tps)} t/s</b> · ${ktok(d.decoded)} token`;
+  if (d.state === "prompt") {
+    const q = d.inflight?.[0];
+    return `<b class="warn-t">${st}…</b>${q ? ` <span class="faint">${esc(q.client)} · ${q.secs} sn</span>` : ""}`;
+  }
+  const l = d.last;
+  return `<span class="faint">${st}${l?.tg_tps ? ` · son: ${tps(l.tg_tps)} t/s üretim, ${tps(l.pp_tps)} t/s prompt` : ""}</span>`;
+}
+
+// one line for the overview card of `pc` ("" when nothing runs there)
+function llmLiveLine(pc) {
+  const d = LV.data[pc];
+  let html = "";
+  if (d?.running) html = `🧠 <b>${esc(d.model_name || d.model_id)}</b> ${llmPlace(d)} · ${llmLiveState(d)}`;
+  else {
+    const h = llmHelperOf(pc);
+    if (h) html = `🧠 GPU'su ${esc(h.pc)}'deki <b>${esc(h.model_name || h.model_id)}</b> için paylaşılıyor · ${llmLiveState(h)}`;
+  }
+  return `<div class="llm-live-line" data-pc="${esc(pc)}">${html}</div>`;
+}
+
+function llmSpark(pc) {
+  const h = LV.hist[pc] || [];
+  if (h.length < 2) return "";
+  const now = Date.now(), max = Math.max(10, ...h.map((p) => p.v));
+  const pts = h.map((p) => `${(((p.t - (now - LIVE_SPAN)) / LIVE_SPAN) * 300).toFixed(1)},${(40 - (p.v / max) * 38).toFixed(1)}`).join(" ");
+  return `<svg class="llm-spark" viewBox="0 0 300 40" preserveAspectRatio="none" aria-label="son 3 dakikada üretim hızı">
+    <polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
+    <div class="faint small llm-spark-k">son 3 dk · en yüksek ${tps(max)} t/s</div>`;
+}
+
+function llmGpuLine(pc) {
+  const g = S.status?.[pc]?.gpus?.[0];
+  if (!g) return `<span class="faint">${esc(pc)}: GPU bilgisi yok</span>`;
+  return `${badge(mach(pc) || { name: pc, cls: "" })} ${esc(g.name.replace(/NVIDIA GeForce /, ""))} · %${Math.round(g.util)} · ${(g.mem_used / 1024).toFixed(1)}/${(g.mem_total / 1024).toFixed(0)} GB`;
+}
+
+function llmLiveCard(d) {
+  const used = d.ctx_used, pctv = used && d.ctx ? Math.min(100, (used / d.ctx) * 100) : 0;
+  const l = d.last || {};
+  return `<div class="card llm-live-card ${mach(d.pc)?.cls || ""}">
+    <div class="row llm-lc-h"><span class="dot ${d.healthy ? "on" : ""}"></span><b>${esc(d.model_name || d.model_id)}</b>${llmPlace(d)}
+      <span class="small faint">${esc(d.profile_label || "")}</span><span class="spacer"></span>${llmLiveState(d)}</div>
+    <div class="llm-lc-grid">
+      <div><div class="k">Üretim</div><div class="v">${tps(d.state === "gen" ? d.tg_tps : l.tg_tps)}<small> t/s</small></div><div class="s">${d.state === "gen" ? "şu an" : "son cevap"}</div></div>
+      <div><div class="k">Prompt işleme</div><div class="v">${tps(l.pp_tps)}<small> t/s</small></div><div class="s">son cevap${l.prompt_n != null ? ` · ${ktok(l.prompt_n)} token` : ""}${l.cache_n ? ` (+${ktok(l.cache_n)} önbellek)` : ""}</div></div>
+      <div><div class="k">Üretilen</div><div class="v">${ktok(d.state === "gen" ? d.decoded : l.predicted_n)}<small> token</small></div><div class="s">${d.state === "gen" ? "bu cevapta" : "son cevapta"}</div></div>
+      <div><div class="k">Context</div><div class="v">${ktok(used)}<small> / ${kctx(d.ctx || 0)}</small></div>${bar(pctv, 80, 95)}</div>
+    </div>
+    ${llmSpark(d.pc)}
+    <div class="row small llm-lc-f">${[d.pc, ...(d.rpc || [])].map(llmGpuLine).join(`<span class="faint">·</span>`)}
+      <span class="spacer"></span>
+      ${(d.inflight || []).map((q) => `<span class="chip">${esc(q.client)}</span>`).join("")}
+      <label class="small llm-lc-log" title="Bu modele gelen istekleri (sistem talimatı, araçlar, mesajlar, cevap) tam metniyle sakla"><input type="checkbox" data-logpc="${esc(d.pc)}" ${d.log ? "checked" : ""}> istek kaydı</label>
+      <a href="#llm/istekler" class="small" data-reqpc="${esc(d.pc)}">istekler →</a></div>
+  </div>`;
+}
+
+function llmRenderLive() {
+  for (const el of $$(".llm-live-line")) {
+    const html = llmLiveLine(el.dataset.pc).replace(/^<div[^>]*>|<\/div>$/g, "");
+    if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html; }
+  }
+  const box = $("#llm-live");
+  if (!box) return;
+  const html = Object.values(LV.data).filter((d) => d?.running).map(llmLiveCard).join("");
+  if (box.dataset.h === html) return;
+  box.dataset.h = html;
+  box.innerHTML = html;
+  $$("[data-logpc]", box).forEach((c) => (c.onchange = async () => {
+    try { await post(mach(c.dataset.logpc), "/api/llm/requests/log", { on: c.checked }); LV.next[c.dataset.logpc] = 0; }
+    catch (e) { c.checked = !c.checked; toast("İstek kaydı", e.message, "error"); }
+  }));
+  $$("[data-reqpc]", box).forEach((a) => (a.onclick = (e) => { e.preventDefault(); L.reqPc = a.dataset.reqpc; llmTab("istekler"); }));
+}
+
+/* ---------- İstekler: the request log of a PC's model ---------- */
+function llmMountRequests() {
+  const body = $("#llm-body");
+  const pcs = S.machines.filter((m) => S.online[m.name] !== false);
+  if (!L.reqPc || !mach(L.reqPc)) L.reqPc = (Object.values(LV.data).find((d) => d?.running) || {}).pc || llmSelf()?.name;
+  body.innerHTML = `<div class="row llm-req-top card">
+      <span class="small">Model sunucusu:</span><select id="rq-pc">${pcs.map((m) => `<option ${m.name === L.reqPc ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select>
+      <label class="small"><input type="checkbox" id="rq-log"> istekleri kaydet</label>
+      <span class="small faint" id="rq-info"></span><span class="spacer"></span>
+      <button class="sm" id="rq-ref">Yenile</button><button class="ghost sm" id="rq-clear">Kayıtları sil</button></div>
+    <div class="llm-req">
+      <div class="card llm-req-list" id="rq-list"><div class="empty">Yükleniyor…</div></div>
+      <div class="card llm-req-detail" id="rq-detail"><div class="empty">Soldan bir istek seç.</div></div>
+    </div>`;
+  $("#rq-pc").onchange = (e) => { L.reqPc = e.target.value; L.reqSel = null; llmLoadRequests(true); $("#rq-detail").innerHTML = `<div class="empty">Soldan bir istek seç.</div>`; };
+  $("#rq-ref").onclick = () => llmLoadRequests(true);
+  $("#rq-log").onchange = async (e) => {
+    try { await post(mach(L.reqPc), "/api/llm/requests/log", { on: e.target.checked }); LV.next[L.reqPc] = 0; }
+    catch (err) { e.target.checked = !e.target.checked; toast("İstek kaydı", err.message, "error"); }
+    llmLoadRequests(true);
+  };
+  $("#rq-clear").onclick = async () => {
+    if (!confirm(`${L.reqPc} PC'sindeki istek kayıtları silinsin mi?`)) return;
+    try { await api(mach(L.reqPc), "/api/llm/requests", { method: "DELETE" }); } catch (e) { return toast("İstekler", e.message, "error"); }
+    L.reqSel = null; $("#rq-detail").innerHTML = `<div class="empty">Soldan bir istek seç.</div>`;
+    llmLoadRequests(true);
+  };
+  llmLoadRequests(true);
+}
+
+async function llmLoadRequests(force) {
+  const list = $("#rq-list");
+  if (!list || (!force && Date.now() - (L.reqAt || 0) < 4000)) return;
+  L.reqAt = Date.now();
+  let r;
+  try { r = await api(mach(L.reqPc), "/api/llm/requests?limit=150", { timeout: 8000 }); }
+  catch (e) { list.innerHTML = `<div class="empty">${esc(e.status === 404 ? `${L.reqPc}'deki ikiz bu özelliği bilmiyor (güncelle)` : e.message)}</div>`; return; }
+  const live = LV.data[L.reqPc];
+  $("#rq-log").checked = !!r.log;
+  $("#rq-log").disabled = !live?.running;
+  $("#rq-info").textContent = `${live?.running ? "" : "çalışan model yok · "}${r.count} kayıt · ${(r.bytes / 1048576).toFixed(1)} MB (en fazla ${r.max_files} istek / ${r.max_mb} MB, eskiler silinir)`;
+  const html = r.items.length ? r.items.map((x) => `<a class="crow rq ${L.reqSel === x.id ? "sel" : ""}" data-id="${esc(x.id)}">
+      <div class="row"><span class="chip">${esc(x.client)}</span><span class="small faint">${new Date(x.t * 1000).toLocaleTimeString("tr-TR")}</span><span class="spacer"></span>
+        <span class="small ${x.status === 200 ? "faint" : "errtxt"}">${x.status === 200 ? "" : x.status}</span></div>
+      <div class="small">${ktok(x.prompt_n)}${x.cache_n ? `+${ktok(x.cache_n)}` : ""} → ${ktok(x.predicted_n)} token · ${x.tools} araç · ${x.messages} mesaj</div>
+      <div class="small faint rq-reply">${esc(x.tool_calls?.length ? `araç: ${x.tool_calls.join(", ")}` : x.reply || "")}</div></a>`).join("")
+    : `<div class="empty">${r.log ? "Henüz istek yok. Bir sohbet uygulamasından modele yaz." : "Kayıt kapalı. Üstten \"istekleri kaydet\"i aç ya da modeli başlatırken seç."}</div>`;
+  if (list.dataset.h === html) return;
+  list.dataset.h = html;
+  list.innerHTML = html;
+  $$(".crow.rq", list).forEach((a) => (a.onclick = () => llmShowRequest(a.dataset.id)));
+}
+
+const approxTok = (s) => Math.round((s || "").length / 3.6);
+function llmMsgHtml(m) {
+  const c = typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((x) => x.text || `[${x.type}]`).join("\n") : m.content == null ? "" : JSON.stringify(m.content);
+  const calls = (m.tool_calls || []).map((t) => `<div class="mono small rq-call">→ ${esc(t.function?.name || t.name || "")}(${esc(typeof t.function?.arguments === "string" ? t.function.arguments : JSON.stringify(t.function?.arguments || t.arguments || {}))})</div>`).join("");
+  const long = c.length > 1500;
+  const role = { user: "kullanıcı", assistant: "model", tool: "araç sonucu" }[m.role] || m.role;
+  return `<div class="rq-msg rq-${esc(m.role)}"><div class="small faint">${esc(role)}${m.name ? ` · ${esc(m.name)}` : ""}${m.tool_call_id ? ` · ${esc(m.tool_call_id)}` : ""} · ~${approxTok(c)} token</div>
+    ${m.reasoning_content ? `<details><summary class="small faint">düşünme</summary><pre>${esc(m.reasoning_content)}</pre></details>` : ""}
+    ${long ? `<details><summary><pre class="rq-pre">${esc(c.slice(0, 400))}…</pre></summary><pre>${esc(c)}</pre></details>` : c ? `<pre>${esc(c)}</pre>` : ""}${calls}</div>`;
+}
+
+async function llmShowRequest(id) {
+  L.reqSel = id;
+  $$(".crow.rq").forEach((a) => a.classList.toggle("sel", a.dataset.id === id));
+  const box = $("#rq-detail");
+  let e;
+  try { e = await api(mach(L.reqPc), `/api/llm/requests/${encodeURIComponent(id)}`); } catch (err) { box.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
+  const st = e.stats || {}, res = e.response || {};
+  const toolsTok = approxTok(JSON.stringify(e.tools || []));
+  box.innerHTML = `<div class="row"><b>${esc(e.client)}</b><span class="faint small">${new Date(e.t * 1000).toLocaleString("tr-TR")} · ${esc(e.model || "")} · /v1/${esc(e.path)}</span></div>
+    <div class="row small llm-rq-stats">
+      <span>prompt: <b>${ktok(st.prompt_n)}</b>${st.cache_n ? ` + ${ktok(st.cache_n)} önbellekten` : ""} token · ${tps(st.pp_tps)} t/s</span>
+      <span>cevap: <b>${ktok(st.predicted_n)}</b> token · ${tps(st.tg_tps)} t/s</span><span>süre: ${(st.ms / 1000).toFixed(1)} sn</span>
+      ${res.finish ? `<span>bitiş: ${esc(res.finish)}</span>` : ""}</div>
+    <details ${e.system?.length < 4000 ? "open" : ""}><summary><b>Sistem talimatı</b> <span class="faint small">${(e.system || "").length} karakter · ~${approxTok(e.system)} token</span></summary><pre>${esc(e.system || "(yok)")}</pre></details>
+    <details><summary><b>Araçlar (${(e.tools || []).length})</b> <span class="faint small">~${toolsTok} token</span> <span class="small">${esc((e.tools || []).map((t) => t.name).join(", "))}</span></summary>
+      ${(e.tools || []).map((t) => `<details class="rq-tool"><summary class="mono">${esc(t.name)} <span class="faint">${esc((t.description || "").slice(0, 140))}</span></summary><pre>${esc(t.description || "")}\n\n${esc(JSON.stringify(t.parameters || {}, null, 2))}</pre></details>`).join("")}</details>
+    <h3>Mesajlar (${(e.messages || []).length})</h3>
+    ${(e.messages || []).map(llmMsgHtml).join("")}
+    <h3>Cevap</h3>
+    ${llmMsgHtml({ role: "assistant", content: res.content, reasoning_content: res.reasoning, tool_calls: (res.tool_calls || []).map((t) => ({ function: t })) })}
+    <details><summary class="small faint">Diğer parametreler</summary><pre>${esc(JSON.stringify(e.params || {}, null, 2))}</pre></details>`;
 }

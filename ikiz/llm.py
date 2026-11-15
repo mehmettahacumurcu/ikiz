@@ -481,11 +481,12 @@ def check_start(model_id, profile_id, ctx):
     return m, p, ctx, loc["path"]
 
 
-def start_server(model_id, profile_id, ctx, rpc_hosts=(), rpc_peers=(), thinking=None):
+def start_server(model_id, profile_id, ctx, rpc_hosts=(), rpc_peers=(), thinking=None, log_requests=False):
     m, p, ctx, path = check_start(model_id, profile_id, ctx)
     args = _args_for(m, p, ctx, path, rpc_hosts, thinking)
+    # log_requests: llm_proxy keeps the full requests of this model (can be switched while it runs)
     _spawn("server", args, model_id=m["id"], model_name=m["name"], profile=p["id"], profile_label=p.get("label"),
-           ctx=ctx, rpc=list(rpc_peers), thinking=thinking)
+           ctx=ctx, rpc=list(rpc_peers), thinking=thinking, log_requests=bool(log_requests))
     CFG["llm"]["last"] = {"model": m["id"], "profile": p["id"], "ctx": ctx, "thinking": thinking}
     save(CFG)
     bus.emit("llm", f"Model yükleniyor: {m['name']}", f"{p.get('label', p['id'])} · {ctx // 1024}k context")
@@ -497,7 +498,8 @@ def server_info():
     running = _alive("server")
     code, _ = _probe(f"http://127.0.0.1:{CFG['llm']['server_port']}/health") if running else (None, None)
     info = {"running": running, "healthy": code == 200, "port": CFG["llm"]["server_port"]}
-    for k in ("model_id", "model_name", "profile", "profile_label", "ctx", "rpc", "started", "exit_code", "thinking"):
+    for k in ("model_id", "model_name", "profile", "profile_label", "ctx", "rpc", "started", "exit_code", "thinking",
+              "log_requests"):
         if k in e:
             info[k] = e[k]
     if not running and e.get("exit_code") is not None:

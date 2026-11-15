@@ -271,6 +271,7 @@ function renderGenel() {
         <div class="metric"><div class="k">Ağ</div><div class="v" style="font-size:16px">↓ ${fmtBytes(s.net_rx)}/s</div><div class="s">↑ ${fmtBytes(s.net_tx)}/s</div></div>
         <div class="metric"><div class="k">Claude</div><div class="v">${live.length}<small>oturum</small></div><div class="s">${busy ? `${busy} tanesi çalışıyor` : "hepsi beklemede"}</div></div>
       </div>
+      ${typeof llmLiveLine === "function" ? llmLiveLine(m.name) : ""}
       <div class="cores">${(s.per_cpu || []).map((c) => `<i style="height:${Math.max(2, c)}%"></i>`).join("")}</div>
       <h3>Diskler</h3>
       ${s.disks.map((d) => `<div class="disk"><b>${esc(d.mount.replace(/\\$/, ""))}</b>${bar(d.pct, 85, 95)}<span class="faint">${fmtBytes(d.free)} boş / ${fmtBytes(d.total, 0)}</span></div>`).join("")}

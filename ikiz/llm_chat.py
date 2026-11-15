@@ -164,11 +164,13 @@ def _thinking_params(model, level, budget):
     return {}, (0 if level == "off" else budget), ""
 
 
-async def complete(messages, pc=None, port=None, model=None, settings=None, tools=None):
+async def complete(messages, pc=None, port=None, model=None, settings=None, tools=None, client="panel"):
     """Streams one answer from the llama-server on `pc`. messages: OpenAI-style [{role, content, ...}].
-    tools: OpenAI function tools; a call the model makes comes back as {"t": "tool_calls", "calls": [...]}."""
+    tools: OpenAI function tools; a call the model makes comes back as {"t": "tool_calls", "calls": [...]}.
+    client: how the request shows up in that PC's request log ("panel", "mcp"...)."""
+    from .llm_proxy import abase_url
     settings = settings or {}
-    url = server_url(pc, port)
+    url = await abase_url(pc, port, f"{client}@{CFG['name']}")
     extra, budget, suffix = _thinking_params(model, settings.get("thinking"), settings.get("budget"))
     msgs = [dict(m) for m in messages]
     if suffix and msgs and msgs[-1]["role"] == "user":
@@ -505,7 +507,8 @@ async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonn
                 elif msgs[-1]["role"] != "user":
                     msgs.append({"role": "user", "content": "Devam et."})
                 try:
-                    async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings):
+                    async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings,
+                                             client="debate"):
                         if ev["t"] == "r":
                             msg["reasoning"] += ev["d"]
                         elif ev["t"] == "c":
@@ -567,7 +570,7 @@ async def ask_once(prompt, target, system="", settings=None, chat_id=None):
              "model": target.get("model_id"), "model_name": (model or {}).get("name") or target.get("model_id"),
              "pc": target.get("pc"), "thinking": (settings or {}).get("thinking"), "ts": time.time()}
     try:
-        async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings or {}):
+        async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings or {}, client="mcp"):
             if ev["t"] == "r":
                 reply["reasoning"] += ev["d"]
             elif ev["t"] == "c":

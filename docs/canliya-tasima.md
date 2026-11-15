@@ -101,6 +101,16 @@ yapılır; betik ikisini birlikte yapar.
   - Oturumların klasörü ve modeli uygulamaların kendi kayıtlarından okunur: opencode, Goose ve Hermes'te SQLite (salt
     okunur), pi'de oturum dosyası.
   - Goose'a dosya ve kabuk araçları için `--with-builtin developer` veriliyor.
+- **Modele giden istekler ajan üzerinden geçiyor:** Sohbet uygulamaları, panel sohbeti ve MCP araçları modele
+  `http://<modelin PC'si>:7777/llm/<istemci>/v1` adresinden ulaşıyor. Bu kısa aracı `ikiz/llm_proxy.py`; istekleri
+  aynı PC'deki llama-server'a aynen iletiyor.
+  - Ek port açmak gerekmiyor: 7777 zaten açık. Aracı, ikiz token'ı değil llama-server API anahtarını istiyor.
+  - Karşı PC'nin ajanı eski sürümdeyse ikiz eskisi gibi doğrudan llama-server'a bağlanıyor.
+  - **İstek kaydı:** Model başlatılırken ya da çalışırken açılabiliyor, varsayılan kapalı. Kayıtlar
+    `logs\llm-requests\` altında tutuluyor: en fazla 200 istek / 60 MB, eskiler siliniyor. Token ve API anahtarı
+    `***` ile maskeleniyor.
+  - **Canlı hız:** `/api/llm/live`, llama-server'ın `/slots` ucunu yalnız panel açıkken soruyor. Son cevapların
+    hızları, aracıdan geçen isteklerin zamanlamalarından geliyor.
 
 ## Ön koşullar (taşıma günü)
 
@@ -222,6 +232,10 @@ Bu adım Claude'a ikiz MCP'si üzerinden yaptırılacaksa `-Bekci` eklenmeli.
       klasörde açılıyor; modelden bir dosya okumasını ve yazmasını iste.
 - [ ] LLM → Sohbet → "Sohbet uygulamalarındaki oturumlar": oturumun klasörü görünüyor. "Devam et" aynı uygulamayı aynı
       klasörde açıyor; model çalışmıyorsa onu başlatmayı teklif ediyor.
+- [ ] Model çalışırken LLM görünümünün üstünde canlı kart görünüyor: durum, üretim ve prompt t/s, token, context,
+      son 3 dakikanın grafiği. PC1+PC2'de iki GPU da kartta. Genel bakışta PC kartında tek satır özet.
+- [ ] LLM → İstekler: "istekleri kaydet"i aç, bir sohbet uygulamasından yaz. İstek listede görünüyor; ayrıntıda
+      sistem talimatı, araçlar, mesajlar, cevap ve token sayıları var. Kayıtta token ya da API anahtarı geçmiyor.
 - [ ] PC'yi yeniden başlatınca ajan Başlangıç kısayoluyla açılıyor (kısayol değişmedi).
 
 ## Geri dönüş

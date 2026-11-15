@@ -181,10 +181,45 @@ async def start(body: dict):
                 raise ConnectionError(f"{name} GPU paylaşımı ({host}:{port}) açılmadı")
             hosts.append(f"{host}:{port}")
         return await asyncio.to_thread(llm.start_server, m["id"], prof["id"], body.get("ctx"), hosts, peers,
-                                       body.get("thinking"))
+                                       body.get("thinking"), bool(body.get("log_requests")))
     except BaseException:
         await asyncio.to_thread(llm.release_peers, peers)  # nothing may stay shared after a failed start
         raise
+
+
+@router.get("/live")
+async def live():
+    """What this PC's model is doing right now (state, tokens/s, context); the panel asks ~once a second."""
+    from . import llm_proxy
+    return await llm_proxy.live()
+
+
+@router.get("/requests")
+async def requests_list(limit: int = 100):
+    """The request log of this PC's model (newest first): summaries only."""
+    from . import llm_proxy
+    return await asyncio.to_thread(llm_proxy.requests_list, min(max(limit, 1), 500))
+
+
+@router.get("/requests/{rid}")
+async def request_get(rid: str):
+    from . import llm_proxy
+    return await asyncio.to_thread(llm_proxy.request_get, rid)
+
+
+@router.post("/requests/log")
+async def requests_log(body: dict):
+    """body: on (bool): keep full requests of the running model on this PC."""
+    from . import llm_proxy
+    r = llm_proxy.set_log(body.get("on"))
+    bus.emit("llm", "İstek kaydı " + ("açıldı" if r["log"] else "kapandı"), f"{CFG['name']} · model istekleri")
+    return r
+
+
+@router.delete("/requests")
+async def requests_clear():
+    from . import llm_proxy
+    return await asyncio.to_thread(llm_proxy.requests_clear)
 
 
 @router.post("/stop")

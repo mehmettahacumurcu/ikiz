@@ -94,9 +94,9 @@ def _mcp_env():
             "PYTHONIOENCODING": "utf-8"}
 
 
-def _base_url(model_pc, port):
-    from .llm_chat import server_url
-    return server_url(model_pc, port)
+def _base_url(model_pc, port, hid):
+    from .llm_proxy import base_url
+    return base_url(model_pc, port, f"{hid}@{CFG['name']}")
 
 
 def work_dir():
@@ -271,7 +271,7 @@ def launch(hid, model_pc, port, model_id, ctx=None, session=None, folder=None, p
     if not exe:
         raise FileNotFoundError(f"{h['name']} bu PC'de ({CFG['name']}) kurulu değil: önce 'Kur'a bas")
     m = llm.find_model(model_id)
-    base = _base_url(model_pc, port)
+    base = _base_url(model_pc, port, hid)
     ctx = int(ctx or 32768)
     if hid == "hermes" and ctx < 65536:
         pass  # Hermes warns below 64k but works; the panel shows the note

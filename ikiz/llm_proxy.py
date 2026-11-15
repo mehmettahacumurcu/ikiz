@@ -1,0 +1,398 @@
+"""A thin pass-through in front of this PC's llama-server, plus live speed figures.
+
+Chat apps (harnesses), the panel chat and the MCP tools reach the model through this agent:
+    http://<agent>/llm/<client>/v1/...   ->   http://127.0.0.1:<server_port>/v1/...
+<client> names the caller ("goose@PC1", "panel@PC2"...). The path is outside /api, so the ikiz token is not asked for;
+the caller sends the llama-server API key instead (the same one llama-server checks), and it is passed on unchanged.
+Streams are passed through as they come.
+
+What the proxy adds:
+- timings of each answer (prompt/generation speed, token counts) kept in memory for the live view, always;
+- the full request and answer (system prompt, tools, messages, reply) written to logs/llm-requests/ when the request
+  log is switched on (per running model, off by default). Secrets (ikiz token, API key) are masked; the newest
+  MAX_FILES requests / MAX_BYTES are kept.
+
+live() samples llama-server's /slots only when asked (the panel asks about once a second while it is open).
+"""
+import asyncio
+import json
+import re
+import secrets
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+import httpx
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+from . import llm
+from .config import CFG, LOG_DIR
+
+router = APIRouter()
+REQ_DIR = LOG_DIR / "llm-requests"
+MAX_FILES = 200
+MAX_BYTES = 60 * 1024 * 1024
+CLIENT_RE = re.compile(r"^[\w.@-]{1,48}$")
+LOGGED_PATHS = ("chat/completions", "completions")
+
+_client = None
+recent = deque(maxlen=60)  # timings of the latest answers (all clients)
+inflight = {}  # request id -> {"client", "t", "path"}
+_index = None  # summaries of the logged requests, oldest first
+_index_lock = threading.Lock()
+
+
+def _http():
+    global _client
+    if _client is None:
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(15, read=None, write=60))
+    return _client
+
+
+def _upstream():
+    return f"http://127.0.0.1:{CFG['llm']['server_port']}"
+
+
+def log_on():
+    return bool((llm.procs.get("server") or {}).get("log_requests")) and llm._alive("server")
+
+
+def set_log(on):
+    e = llm.procs.get("server")
+    if not e or not llm._alive("server"):
+        raise RuntimeError("Bu PC'de çalışan model yok")
+    e["log_requests"] = bool(on)
+    llm._save_state()
+    return {"log": bool(on)}
+
+
+# ---- where callers send their requests ------------------------------------------
+
+_probe_cache = {}
+
+
+def _agent_url(pc):
+    if not pc or pc.lower() == CFG["name"].lower():
+        return f"http://127.0.0.1:{CFG['port']}"
+    from .config import peer_by_name
+    return peer_by_name(pc)["url"].rstrip("/")
+
+
+def base_url(pc, port, client):
+    """Base URL (append /v1/...) for talking to the model on `pc`: through that PC's agent when it has this proxy,
+    else llama-server directly (an older agent)."""
+    from .llm_chat import server_url
+    client = re.sub(r"[^\w.@-]", "_", client)[:48]
+    try:
+        agent = _agent_url(pc)
+    except KeyError:
+        return server_url(pc, port)
+    hit = _probe_cache.get(agent)
+    if not hit or time.time() - hit[1] > 60:
+        try:
+            r = httpx.get(f"{agent}/llm/probe/health", timeout=3)
+            ok = r.headers.get("x-ikiz-proxy") == "1"
+        except httpx.HTTPError:
+            ok = False
+        hit = _probe_cache[agent] = (ok, time.time())
+    return f"{agent}/llm/{client}" if hit[0] else server_url(pc, port)
+
+
+async def abase_url(pc, port, client):
+    return await asyncio.to_thread(base_url, pc, port, client)
+
+
+# ---- the proxy -------------------------------------------------------------------
+
+def _authorized(request):
+    got = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    return bool(got) and secrets.compare_digest(got.encode(), llm.api_key().encode())
+
+
+@router.get("/llm/{client}/health")
+async def health(client: str):
+    """llama-server's public /health; the header tells callers this agent has the proxy."""
+    try:
+        r = await _http().get(f"{_upstream()}/health", timeout=3)
+        return Response(r.content, r.status_code, media_type="application/json", headers={"x-ikiz-proxy": "1"})
+    except httpx.HTTPError:
+        return JSONResponse({"error": "model sunucusu çalışmıyor"}, 503, headers={"x-ikiz-proxy": "1"})
+
+
+@router.api_route("/llm/{client}/v1/{path:path}", methods=["GET", "POST"])
+async def proxy(client: str, path: str, request: Request):
+    if not CLIENT_RE.match(client):
+        return JSONResponse({"error": "geçersiz istemci adı"}, 400)
+    if not _authorized(request):
+        return JSONResponse({"error": {"message": "Yetkisiz: API anahtarı yanlış", "type": "authentication_error"}}, 401)
+    url = f"{_upstream()}/v1/{path}"
+    if request.url.query:
+        url += "?" + request.url.query
+    headers = {"authorization": f"Bearer {llm.api_key()}"}
+    if request.headers.get("content-type"):
+        headers["content-type"] = request.headers["content-type"]
+    body = await request.body()
+    req = None
+    if request.method == "POST" and path.rstrip("/").endswith(LOGGED_PATHS):
+        try:
+            req = json.loads(body)
+        except ValueError:
+            req = None
+    rid = secrets.token_hex(5)
+    meta = {"id": rid, "client": client, "path": path, "t": time.time()}
+    try:
+        up = await _http().send(_http().build_request(request.method, url, headers=headers, content=body), stream=True)
+    except httpx.HTTPError as e:
+        return JSONResponse({"error": {"message": f"Model sunucusuna ulaşılamadı: {e}", "type": "server_error"}}, 502)
+    passthru = {k: v for k, v in up.headers.items() if k.lower() in ("content-type", "cache-control")}
+    if req is None:  # models list, control calls...: pass through untouched
+        async def plain():
+            try:
+                async for chunk in up.aiter_raw():
+                    yield chunk
+            finally:
+                await up.aclose()
+        return StreamingResponse(plain(), up.status_code, headers=passthru)
+
+    inflight[rid] = {"client": client, "t": meta["t"], "path": path}
+    acc = _Acc(bool(req.get("stream")))
+
+    async def relay():
+        try:
+            async for chunk in up.aiter_raw():
+                acc.feed(chunk)
+                yield chunk
+        finally:
+            await up.aclose()
+            inflight.pop(rid, None)
+            _finish(meta, req, acc, up.status_code)
+
+    return StreamingResponse(relay(), up.status_code, headers=passthru)
+
+
+class _Acc:
+    """Collects the answer from the bytes passed through (SSE stream or one JSON body)."""
+
+    def __init__(self, stream):
+        self.stream, self.buf, self.raw = stream, b"", bytearray()
+        self.content, self.reasoning, self.calls, self.finish = [], [], {}, None
+        self.timings, self.usage, self.first = None, None, None
+
+    def feed(self, chunk):
+        if self.first is None:
+            self.first = time.time()
+        if not self.stream:
+            if len(self.raw) < 8 * 1024 * 1024:
+                self.raw += chunk
+            return
+        self.buf += chunk
+        *lines, self.buf = self.buf.split(b"\n")
+        for line in lines:
+            line = line.strip()
+            if line.startswith(b"data:") and line[5:].strip() != b"[DONE]":
+                try:
+                    self._event(json.loads(line[5:]))
+                except ValueError:
+                    pass
+
+    def _event(self, ev):
+        self.timings = ev.get("timings") or self.timings
+        self.usage = ev.get("usage") or self.usage
+        for ch in ev.get("choices") or []:
+            d = ch.get("delta") or ch.get("message") or {}
+            if d.get("content"):
+                self.content.append(d["content"])
+            if d.get("reasoning_content"):
+                self.reasoning.append(d["reasoning_content"])
+            for i, tc in enumerate(d.get("tool_calls") or []):
+                slot = self.calls.setdefault(tc.get("index", i), {"id": None, "name": "", "arguments": ""})
+                slot["id"] = tc.get("id") or slot["id"]
+                fn = tc.get("function") or {}
+                slot["name"] += fn.get("name") or ""
+                args = fn.get("arguments") or ""
+                slot["arguments"] += args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
+            self.finish = ch.get("finish_reason") or self.finish
+
+    def close(self):
+        if not self.stream and self.raw:
+            try:
+                self._event(json.loads(bytes(self.raw)))
+            except ValueError:
+                pass
+
+
+def _num(v, nd=1):
+    return round(v, nd) if isinstance(v, (int, float)) else None
+
+
+def _finish(meta, req, acc, status):
+    acc.close()
+    t = acc.timings or {}
+    u = acc.usage or {}
+    end = time.time()
+    stats = {
+        "prompt_n": t.get("prompt_n") if t.get("prompt_n") is not None else u.get("prompt_tokens"),
+        "cache_n": t.get("cache_n"),
+        "predicted_n": t.get("predicted_n") if t.get("predicted_n") is not None else u.get("completion_tokens"),
+        "pp_tps": _num(t.get("prompt_per_second")), "tg_tps": _num(t.get("predicted_per_second")),
+        "prompt_ms": _num(t.get("prompt_ms"), 0), "predicted_ms": _num(t.get("predicted_ms"), 0),
+        "ms": round((end - meta["t"]) * 1000), "status": status,
+    }
+    recent.append({"client": meta["client"], "t": end, **stats})
+    if not log_on():
+        return
+    msgs = req.get("messages") or []
+    system = "\n\n".join(_text(m.get("content")) for m in msgs if m.get("role") in ("system", "developer"))
+    tools = [{"name": (x.get("function") or x).get("name"), "description": (x.get("function") or x).get("description"),
+              "parameters": (x.get("function") or x).get("parameters")} for x in req.get("tools") or []]
+    entry = {
+        "id": f"{time.strftime('%Y%m%d-%H%M%S', time.localtime(meta['t']))}-{meta['id']}", "t": meta["t"],
+        "client": meta["client"], "path": meta["path"], "model": req.get("model"), "stream": bool(req.get("stream")),
+        "system": system, "tools": tools,
+        "messages": [m for m in msgs if m.get("role") not in ("system", "developer")],
+        "params": {k: v for k, v in req.items() if k not in ("messages", "tools")},
+        "response": {"content": "".join(acc.content), "reasoning": "".join(acc.reasoning),
+                     "tool_calls": [acc.calls[k] for k in sorted(acc.calls)], "finish": acc.finish},
+        "stats": stats,
+    }
+    try:
+        _store(entry)
+    except OSError:
+        pass
+
+
+def _text(c):
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "\n".join(x.get("text", "") if isinstance(x, dict) else str(x) for x in c)
+    return "" if c is None else str(c)
+
+
+# ---- the request log on disk -------------------------------------------------------
+
+def _secrets():
+    out = {CFG.get("token"), llm.api_key()}
+    out |= {p.get("token") for p in CFG.get("peers") or [] if isinstance(p, dict)}
+    return [s for s in out if isinstance(s, str) and len(s) >= 8]
+
+
+def _mask(text):
+    for s in _secrets():
+        text = text.replace(s, "***")
+    return text
+
+
+def _summary(e, size):
+    st = e.get("stats") or {}
+    return {"id": e["id"], "t": e["t"], "client": e["client"], "model": e.get("model"), "path": e.get("path"),
+            "messages": len(e.get("messages") or []), "tools": len(e.get("tools") or []),
+            "system_chars": len(e.get("system") or ""), "size": size,
+            "reply": ((e.get("response") or {}).get("content") or "")[:120],
+            "tool_calls": [c.get("name") for c in (e.get("response") or {}).get("tool_calls") or []],
+            **{k: st.get(k) for k in ("prompt_n", "cache_n", "predicted_n", "pp_tps", "tg_tps", "ms", "status")}}
+
+
+def _load_index():
+    global _index
+    if _index is None:
+        _index = []
+        for f in sorted(REQ_DIR.glob("*.json")) if REQ_DIR.is_dir() else []:
+            try:
+                _index.append(_summary(json.loads(f.read_text(encoding="utf-8")), f.stat().st_size))
+            except (OSError, ValueError, KeyError):
+                continue
+    return _index
+
+
+def _store(entry):
+    text = _mask(json.dumps(entry, ensure_ascii=False))
+    with _index_lock:
+        idx = _load_index()  # before writing: a first load would read the new file too
+        REQ_DIR.mkdir(parents=True, exist_ok=True)
+        (REQ_DIR / f"{entry['id']}.json").write_text(text, encoding="utf-8")
+        idx.append(_summary(json.loads(text), len(text.encode("utf-8"))))
+        while len(idx) > MAX_FILES or (len(idx) > 1 and sum(x["size"] for x in idx) > MAX_BYTES):
+            old = idx.pop(0)
+            (REQ_DIR / f"{old['id']}.json").unlink(missing_ok=True)
+
+
+def requests_list(limit=100):
+    with _index_lock:
+        idx = list(_load_index())
+    return {"pc": CFG["name"], "log": log_on(), "count": len(idx), "bytes": sum(x["size"] for x in idx),
+            "max_files": MAX_FILES, "max_mb": MAX_BYTES // (1024 * 1024), "items": idx[::-1][:limit]}
+
+
+def request_get(rid):
+    if not re.fullmatch(r"[\w-]{6,40}", rid or ""):
+        raise ValueError("Geçersiz kayıt kimliği")
+    f = REQ_DIR / f"{rid}.json"
+    if not f.is_file():
+        raise LookupError("Kayıt bulunamadı (silinmiş olabilir)")
+    return json.loads(f.read_text(encoding="utf-8"))
+
+
+def requests_clear():
+    global _index
+    with _index_lock:
+        for f in REQ_DIR.glob("*.json") if REQ_DIR.is_dir() else []:
+            f.unlink(missing_ok=True)
+        _index = []
+    return {"ok": True}
+
+
+# ---- live figures ----------------------------------------------------------------
+
+_prev = {}  # slot id -> (time, task id, decoded)
+
+
+def _slot_fields(s):
+    nt = s.get("next_token")
+    nt = nt[0] if isinstance(nt, list) and nt else nt if isinstance(nt, dict) else {}
+    decoded = nt.get("n_decoded", s.get("n_decoded")) or 0
+    return {"id": s.get("id", 0), "task": s.get("id_task", s.get("task_id")), "busy": bool(s.get("is_processing")),
+            "decoded": decoded, "n_ctx": s.get("n_ctx"),
+            "past": s.get("n_past", s.get("n_tokens", s.get("n_prompt_tokens")))}
+
+
+async def live():
+    """What the model on this PC is doing now: state, generation speed, tokens, context, recent answers."""
+    info = await asyncio.to_thread(llm.server_info)
+    out = {"pc": CFG["name"], "t": time.time(), "log": log_on(), **{k: info.get(k) for k in (
+        "running", "healthy", "model_id", "model_name", "profile", "profile_label", "ctx", "rpc", "thinking")}}
+    now = time.time()
+    out["inflight"] = [{"client": v["client"], "secs": round(now - v["t"], 1)} for v in list(inflight.values())]
+    out["last"] = recent[-1] if recent else None
+    out["recent"] = list(recent)[-8:]
+    if not info.get("running") or not info.get("healthy"):
+        out["state"] = "loading" if info.get("running") else "off"
+        return out
+    try:
+        r = await _http().get(f"{_upstream()}/slots", headers={"authorization": f"Bearer {llm.api_key()}"}, timeout=3)
+        slots = [_slot_fields(s) for s in r.json()] if r.status_code == 200 else []
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        slots = []
+    state, tps, decoded, past = "idle", None, None, None
+    for s in slots:
+        p = _prev.get(s["id"])
+        _prev[s["id"]] = (now, s["task"], s["decoded"])
+        if not s["busy"]:
+            continue
+        decoded, past = s["decoded"], s["past"]
+        if s["decoded"] == 0:
+            state = "prompt"
+            continue
+        state = "gen"
+        if p and p[1] == s["task"] and now > p[0] and s["decoded"] >= p[2]:
+            tps = round((s["decoded"] - p[2]) / (now - p[0]), 1)
+    if state == "idle" and out["inflight"]:
+        state = "prompt"  # a request reached us but the slot has not taken it yet
+    out.update(state=state, tg_tps=tps, decoded=decoded, slots=len(slots))
+    last = out["last"] or {}
+    if past is None and last:  # the slot does not say: the last answer's prompt + reply
+        past = (last.get("prompt_n") or 0) + (last.get("cache_n") or 0) + (last.get("predicted_n") or 0)
+    out["ctx_used"] = past
+    return out
