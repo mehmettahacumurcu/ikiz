@@ -95,6 +95,12 @@ yapılır; betik ikisini birlikte yapar.
 - **Windows Akıllı Uygulama Denetimi:** 15 Kasım'da PC1'de llama.cpp'yi engelledi. Kullanıcı kapattı, şu an iki
   PC'de de kapalı. Açık olan bir PC'de (ör. format sonrası PC2, LAPTOP) Kurulum sekmesi uyarır.
 - **Sohbet geçmişi:** Paneli sunan PC'nin ikiz klasöründe, `llm-chats\<id>.json` içinde durur (git'e girmez).
+- **Çalışma klasörü:** Sohbet uygulaması seçilen klasörde açılır; boşsa eskisi gibi `~\llm-sohbet`.
+  - Son 8 klasör o PC'nin `config.json` dosyasında `llm.harness_dirs` altında tutulur.
+  - Her açılış (klasör, model, profil, context) `logs\harness-launches.json` dosyasına yazılır.
+  - Oturumların klasörü ve modeli uygulamaların kendi kayıtlarından okunur: opencode, Goose ve Hermes'te SQLite (salt
+    okunur), pi'de oturum dosyası.
+  - Goose'a dosya ve kabuk araçları için `--with-builtin developer` veriliyor.
 
 ## Ön koşullar (taşıma günü)
 
@@ -212,6 +218,10 @@ Bu adım Claude'a ikiz MCP'si üzerinden yaptırılacaksa `-Bekci` eklenmeli.
 - [ ] Sohbet: "Claude'a sor" düğmesi ve MCP `local_llm_status` aracı.
 - [ ] Model çalışırken `logs\llm-api-key.txt` oluşmuş; ikiz'den açılan bir sohbet uygulaması (ör. opencode) modele
       bağlanıyor. Kendi `C:\llm\apps` kurulumun ikiz'in sunucusuna bağlanacaksa bu anahtarı ver.
+- [ ] LLM → Modeller: "📁 llm-sohbet" düğmesiyle bir proje klasörü seç ve uyarıyı oku. Model başlayınca uygulama o
+      klasörde açılıyor; modelden bir dosya okumasını ve yazmasını iste.
+- [ ] LLM → Sohbet → "Sohbet uygulamalarındaki oturumlar": oturumun klasörü görünüyor. "Devam et" aynı uygulamayı aynı
+      klasörde açıyor; model çalışmıyorsa onu başlatmayı teklif ediyor.
 - [ ] PC'yi yeniden başlatınca ajan Başlangıç kısayoluyla açılıyor (kısayol değişmedi).
 
 ## Geri dönüş
