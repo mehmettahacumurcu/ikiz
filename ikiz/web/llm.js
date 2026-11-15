@@ -265,7 +265,10 @@ function llmRenderModels() {
         <select id="llm-open-h" title="Model hazır olunca hangi uygulama açılsın"></select>
         <span class="small">ile</span>
         <select id="llm-open-pc" title="Uygulama hangi PC'de açılsın">${S.machines.map((m) => `<option>${esc(m.name)}</option>`).join("")}</select>
-        <span class="small">PC'sinde açılsın</span><span class="llm-open-hint" id="llm-open-hint"></span>
+        <span class="small">PC'sinde,</span>
+        <button class="sm llm-dirbtn" id="llm-open-dir" title="Sohbet uygulamasının çalışacağı klasör (o PC'de); dosya araçları burada çalışır"></button>
+        <span class="small">klasöründe açılsın</span><span class="llm-open-hint" id="llm-open-hint"></span>
+        <div class="llm-dirnote small" id="llm-open-dirnote"></div>
       </div><div class="llm-cat"></div>`;
     $$("[data-f]", body).forEach((b) => (b.onclick = () => { L.filter = b.dataset.f; body.innerHTML = ""; llmRenderModels(); }));
     $("#llm-q").oninput = (e) => { L.q = e.target.value; llmRenderModels(); };
@@ -275,6 +278,12 @@ function llmRenderModels() {
       post(mach(pref.pc), "/api/llm/harness/default", { harness: pref.harness }).catch(() => {}); // remembered on the PC too
     };
     $("#llm-open-pc").onchange = (e) => { llmOpenPref().pc = e.target.value; llmSaveOpenPref(); llmRenderOpenBar(); };
+    $("#llm-open-dir").onclick = async () => {
+      const pref = llmOpenPref(), dir = await llmPickDir(pref.pc, llmPrefDir(pref.pc));
+      if (dir === null) return;
+      pref.dirs = { ...(pref.dirs || {}), [pref.pc]: dir };
+      llmSaveOpenPref(); llmRenderOpenBar();
+    };
     llmLoadHarness().then(llmRenderOpenBar);
   }
   llmRenderOpenBar();
@@ -328,6 +337,113 @@ function llmRenderOpenBar() {
     const ib = $("#llm-open-install"); if (ib) ib.onclick = () => llmInstallTools(pref.pc, [h.id]);
   }
   if (job?.state === "done" && !h.installed) L.harness[pref.pc] = null, llmLoadHarness().then(llmRenderOpenBar);
+  llmRenderDirBar(pref);
+}
+
+/* ---------- working folder (where the harness runs and its file tools work) ---------- */
+// C:\Users\user\projeler\site -> ~\projeler\site; long paths keep their last parts
+function llmShortPath(p) {
+  let s = p.replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+/i, "~").replace(/\//g, "\\");
+  const parts = s.split("\\");
+  if (s.length > 42 && parts.length > 3) s = `${parts[0]}\\…\\${parts.slice(-2).join("\\")}`;
+  return s;
+}
+const llmPrefDir = (pc) => llmOpenPref().dirs?.[pc] || "";
+const llmDirName = (p) => (p ? p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p : "llm-sohbet");
+
+// folder facts from that PC (exists / git), cached briefly
+async function llmFolderInfo(pc, path) {
+  const k = `${pc}|${path}`, c = (L.finfo ||= {})[k];
+  if (c && Date.now() - c.at < 30000) return c.v;
+  const v = await api(mach(pc), `/api/llm/harness/folder?path=${encodeURIComponent(path || "")}`, { timeout: 8000 });
+  L.finfo[k] = { at: Date.now(), v };
+  return v;
+}
+
+// the note under the open bar: which folder, and that the model can change files there
+function llmDirWarn(info) {
+  if (!info) return "";
+  if (!info.exists) return `<span class="errtxt">Bu klasör o PC'de yok; başka bir klasör seç.</span>`;
+  if (info.default) return `<span class="faint">Varsayılan sohbet klasörü. Model dosya araçlarını burada kullanır.</span>`;
+  return `<span class="warn-t">⚠ Yerel model bu klasörde dosya okuyup yazabilir, silebilir ve komut çalıştırabilir.</span> `
+    + (info.git ? `<span class="faint">Git deposu: değişiklikleri <span class="mono">git diff</span> ile görüp geri alabilirsin.</span>`
+      : `<span class="warn-t">Git deposu değil: yapılan değişiklikleri geri almanın kolay yolu yok, önemli dosyaların yedeği olsun.</span>`);
+}
+
+async function llmRenderDirBar(pref) {
+  const btn = $("#llm-open-dir"), note = $("#llm-open-dirnote");
+  if (!btn) return;
+  const dir = llmPrefDir(pref.pc), panel = pref.harness === "panel";
+  btn.hidden = panel;
+  btn.textContent = `📁 ${llmDirName(dir)}`;
+  btn.title = `${dir || "varsayılan sohbet klasörü (~\\llm-sohbet)"} · değiştirmek için tıkla`;
+  if (panel) { note.innerHTML = ""; return; }
+  let info = null;
+  try { info = await llmFolderInfo(pref.pc, dir); } catch { /* old agent */ }
+  const html = llmDirWarn(info);
+  if (note.dataset.h !== html) { note.dataset.h = html; note.innerHTML = html; }
+}
+
+// a folder picker on another PC's file system: recent folders, drives, browse, type a path.
+// Resolves to the chosen path ("" = default chat folder) or null when cancelled.
+function llmPickDir(pc, current) {
+  const m = mach(pc);
+  return new Promise((resolve) => {
+    const d = document.createElement("dialog");
+    d.className = "llm-dirdlg";
+    d.innerHTML = `<h2>${esc(pc)} PC'sinde çalışma klasörü</h2>
+      <p class="small">Sohbet uygulaması bu klasörde açılır; yerel model buradaki dosyaları okuyup değiştirebilir ve komut çalıştırabilir.</p>
+      <div class="llm-dd-sec">Son kullanılanlar</div><div class="llm-dd-recent"><div class="faint small">Yükleniyor…</div></div>
+      <div class="llm-dd-sec">Gözat</div>
+      <div class="row llm-dd-roots"></div>
+      <div class="row llm-dd-path"><button class="sm dd-up" title="Üst klasör">↑</button><input class="mono dd-in" spellcheck="false" placeholder="C:\\projeler\\site"><button class="sm dd-go">Git</button></div>
+      <div class="llm-dd-list"></div>
+      <div class="llm-dd-info small"></div>
+      <menu class="row"><button class="ghost dd-def">Varsayılan (llm-sohbet)</button><span class="spacer"></span><button class="dd-cancel">Vazgeç</button><button class="primary dd-ok">Bu klasörü seç</button></menu>`;
+    document.body.appendChild(d);
+    let cur = null, parent = null;
+    const done = (v) => { d.close(); d.remove(); resolve(v); };
+    const showInfo = async (p) => {
+      let info = null;
+      try { info = await llmFolderInfo(pc, p); } catch { /* ignore */ }
+      $(".llm-dd-info", d).innerHTML = llmDirWarn(info);
+      $(".dd-ok", d).disabled = !info?.exists;
+    };
+    const open = async (p) => {
+      const list = $(".llm-dd-list", d);
+      try {
+        const r = await api(m, `/api/files/list?path=${encodeURIComponent(p || "")}`);
+        cur = r.path; parent = r.parent;
+        $(".dd-in", d).value = r.path;
+        const dirs = r.entries.filter((e) => e.dir && !e.name.startsWith("$"));
+        list.innerHTML = dirs.length ? dirs.map((e, i) => `<div class="frow dir" data-i="${i}"><span>📁</span><span class="n">${esc(e.name)}</span></div>`).join("")
+          : `<div class="empty small">Alt klasör yok</div>`;
+        $$(".frow", list).forEach((row) => (row.onclick = () => open(cur.replace(/[\\/]$/, "") + "\\" + dirs[row.dataset.i].name)));
+        showInfo(cur);
+      } catch (e) { list.innerHTML = `<div class="empty small">${esc(e.message)}</div>`; }
+    };
+    $(".dd-up", d).onclick = () => parent && open(parent);
+    $(".dd-go", d).onclick = () => open($(".dd-in", d).value.trim());
+    $(".dd-in", d).onkeydown = (e) => e.key === "Enter" && open(e.target.value.trim());
+    $(".dd-def", d).onclick = () => done("");
+    $(".dd-cancel", d).onclick = () => done(null);
+    d.oncancel = (e) => { e.preventDefault(); done(null); };
+    $(".dd-ok", d).onclick = () => cur && done(cur);
+    api(m, "/api/files/roots").then((roots) => {
+      $(".llm-dd-roots", d).innerHTML = roots.map((r) => `<button class="sm" data-p="${esc(r.path)}">${esc(r.label)}</button>`).join("");
+      $$(".llm-dd-roots button", d).forEach((b) => (b.onclick = () => open(b.dataset.p)));
+    }).catch(() => {});
+    api(m, "/api/llm/harness/dirs", { timeout: 8000 }).then((r) => {
+      const rec = r.recent || [];
+      $(".llm-dd-recent", d).innerHTML = rec.length ? rec.map((x, i) => `<div class="frow dir ${x.exists ? "" : "gone"}" data-i="${i}" title="${esc(x.path)}">
+          <span>📁</span><span class="n mono">${esc(x.path)}</span>${x.git ? `<span class="chip">git</span>` : ""}${x.exists ? "" : `<span class="chip warn">yok</span>`}</div>`).join("")
+        : `<div class="faint small">Henüz yok. Varsayılan: <span class="mono">${esc(r.default)}</span></div>`;
+      $$(".llm-dd-recent .frow", d).forEach((row) => (row.onclick = () => rec[row.dataset.i].exists && open(rec[row.dataset.i].path)));
+      if (!current) open(r.default);
+    }).catch(() => { if (!current) open(""); });
+    if (current) open(current);
+    d.showModal();
+  });
 }
 
 // thinking levels a model supports (its mechanism decides whether "off" exists)
@@ -432,7 +548,7 @@ async function llmModelAct(act, id, pid) {
   pollView();
 }
 
-async function llmStart(x, p, ctx, thinking) {
+async function llmStart(x, p, ctx, thinking, open) {
   const m = mach(p.host);
   // one model per PC; a PC lending its GPU can't run its own model either
   for (const r of llmRunning()) {
@@ -445,11 +561,11 @@ async function llmStart(x, p, ctx, thinking) {
     const st = S.llm[n];
     if (st?.rpc?.running && st.rpc.used_by && st.rpc.used_by !== p.host) throw new Error(`${n}'in GPU'su ${st.rpc.used_by} tarafından kullanılıyor`);
   }
-  const pref = llmOpenPref();
-  const where = pref.harness === "panel" ? "" : ` · hazır olunca ${pref.pc}'de ${pref.harness} açılacak`;
+  const pref = llmOpenPref(), harness = open?.harness || pref.harness, hpc = open?.hpc || pref.pc;
+  const where = harness === "panel" ? "" : ` · hazır olunca ${hpc}'de ${harness} açılacak`;
   toast("Model başlatılıyor", `${x.name} · ${p.label} · ${kctx(ctx)} context${where}`, "info", m);
   S.llm[p.host] = { ...S.llm[p.host], server: await post(m, "/api/llm/start", { model_id: x.id, profile_id: p.id, ctx, thinking }) };
-  if (pref.harness === "panel") return llmOpenNewChat({ pc: p.host, model_id: x.id });
+  if (harness === "panel") return llmOpenNewChat({ pc: p.host, model_id: x.id });
   pollView();
   // wait until the model answers, then open the harness pointed at it
   const deadline = Date.now() + 8 * 60 * 1000;
@@ -459,20 +575,52 @@ async function llmStart(x, p, ctx, thinking) {
     try { sv = (await api(m, "/api/llm", { timeout: 8000 })).server; } catch { continue; }
     S.llm[p.host] = { ...S.llm[p.host], server: sv };
     if (!sv.running || sv.model_id !== x.id) return toast("Model açılamadı", sv.error || "llama-server kapandı (Kurulum → Kayıtlar)", "error", m);
-    if (sv.healthy) return llmOpenHarness(x.id, p.host);
+    if (sv.healthy) return llmOpenHarness(x.id, p.host, open);
   }
   toast("Model hâlâ yükleniyor", "Hazır olunca Modeller'den 'aç' düğmesine bas", "warn", m);
 }
 
-async function llmOpenHarness(modelId, modelPc, session) {
-  const pref = llmOpenPref();
-  const hm = mach(pref.pc), sv = S.llm[modelPc]?.server;
-  if (pref.harness === "panel") return llmOpenNewChat({ pc: modelPc, model_id: modelId });
+// open = {harness, hpc, dir, session}: continue a harness session; default: the open bar's harness, PC and folder
+async function llmOpenHarness(modelId, modelPc, open = {}) {
+  const pref = llmOpenPref(), harness = open.harness || pref.harness, hpc = open.hpc || pref.pc;
+  const hm = mach(hpc), sv = S.llm[modelPc]?.server;
+  if (harness === "panel") return llmOpenNewChat({ pc: modelPc, model_id: modelId });
   if (!sv?.running) throw new Error(`${modelPc}'de çalışan model yok`);
   try {
-    const r = await post(hm, "/api/llm/harness/launch", { harness: pref.harness, pc: modelPc, port: sv.port, model_id: modelId, ctx: sv.ctx, session });
-    llmHarnessToast(r, r.model);
+    const dir = open.dir ?? (open.session ? "" : llmPrefDir(hpc)); // a session reopens in its own folder
+    const r = await post(hm, "/api/llm/harness/launch", { harness, pc: modelPc, port: sv.port, model_id: modelId, ctx: sv.ctx,
+      profile: sv.profile, session: open.session, dir });
+    llmHarnessToast(r, open.title ? `${r.model} · oturum: ${open.title}` : r.model);
+    if (open.session) { L.hsessBy = {}; setTimeout(llmLoadChats, 4000); }
   } catch (e) { toast("Sohbet uygulaması açılamadı", e.message, "error", hm); }
+}
+
+// "Devam et" on a harness session: same harness, same PC, same folder; the running model when it is the session's,
+// else offer to start the session's model (its last profile and context when ikiz knows them)
+async function llmContinueSession(s) {
+  if (s.dir && s.dir_exists === false) return toast("Oturum", `Bu oturumun klasörü ${s.pc} PC'sinde yok: ${s.dir}`, "error", mach(s.pc));
+  const open = { harness: s.harness, hpc: s.pc, session: s.id, dir: s.dir || "", title: s.title };
+  const run = llmRunning().filter((r) => r.healthy);
+  const same = run.find((r) => r.model_id === s.model_id);
+  if (same) return llmOpenHarness(same.model_id, same.pc, open);
+  const x = s.model_id && llmModel(s.model_id);
+  const ready = (q) => x.localBy[q.host]?.state === "ready" && S.online[q.host] !== false && [q.host, ...(q.rpc || [])].every((n) => mach(n));
+  const p = x && ([x.profiles.find((q) => q.id === s.profile), x.profiles.find((q) => q.host === s.model_pc),
+    x.profiles.find((q) => q.host === s.pc), ...x.profiles].find((q) => q && ready(q)));
+  if (p) {
+    const ctxs = llmCtxChoices(x, p);
+    const ctx = ctxs.includes(s.ctx) ? s.ctx : (p.ctx_default && ctxs.includes(p.ctx_default) ? p.ctx_default : ctxs[ctxs.length - 1]);
+    const now = run.length ? `\nŞu an çalışan: ${run.map((r) => `${r.model_name || r.model_id} (${r.pc})`).join(", ")}.` : "";
+    if (confirm(`Bu oturum en son ${x.name} ile çalıştı; o model şu an çalışmıyor.${now}\n\n${x.name} · ${p.label} · ${kctx(ctx)} context başlatılıp oturum ${s.pc} PC'sinde ${s.harness} ile ${s.dir ? `${s.dir} klasöründe` : "varsayılan klasörde"} açılsın mı?`)) {
+      try { await llmStart(x, p, ctx, x.thinking?.default || null, open); } catch (e) { toast("LLM", e.message, "error"); }
+      return pollView();
+    }
+    if (!run.length) return;
+  }
+  const t = llmTargetInfo() || run[0];
+  if (!t?.healthy) return toast("Oturum", `Çalışan model yok${s.model_id ? ` ve bu oturumun modeli (${s.model_id}) indirilmiş değil` : ""}. Modeller sekmesinden bir model başlat.`, "warn");
+  if (s.model_id && !confirm(`Bu oturum en son ${s.model_id} ile çalıştı. Çalışan ${t.model_name || t.model_id} (${t.pc}) ile devam edilsin mi?`)) return;
+  return llmOpenHarness(t.model_id, t.pc, open);
 }
 
 // A harness opened by a background agent may stay behind other windows: say on which PC and under which title.
@@ -618,12 +766,15 @@ function llmRenderList() {
       <div class="row small faint">${S.machines.length > 1 ? badge(mach(c.pc) || { name: c.pc, cls: "" }) : ""}<span>${esc(c.model || "")}</span>
         <span class="spacer"></span><span>${ago(c.updated)}</span></div></a>`).join("")
     : `<div class="empty">${L.chats.length ? "Eşleşen sohbet yok" : "Henüz panel sohbeti yok"}</div>`;
-  const hs = L.hsess.filter((s) => !q || (s.title || "").toLowerCase().includes(q));
+  const hs = L.hsess.filter((s) => !q || `${s.title || ""} ${s.dir || ""}`.toLowerCase().includes(q));
   if (hs.length) {
     el.innerHTML += `<div class="llm-list-h">Sohbet uygulamalarındaki oturumlar</div>` + hs.map((s) => `<a class="crow hrow" data-h="${esc(s.harness)}" data-id="${esc(s.id)}" data-pc="${esc(s.pc)}">
       <div class="row"><span class="ctitle">${esc(s.title)}</span><span class="spacer"></span>
+        <button class="sm llm-cont" title="Aynı uygulamada, aynı klasörde sürdür">Devam et</button>
         <button class="ghost sm llm-del" title="Oturumu sil">✕</button></div>
+      <div class="row small faint llm-sdir" title="${esc(s.dir || "")}">📁 <span class="mono">${esc(s.dir ? llmShortPath(s.dir) : "klasör bilinmiyor")}</span>${s.dir_exists === false ? `<span class="chip warn">yok</span>` : ""}</div>
       <div class="row small faint"><span class="chip">${esc(s.harness)}</span>${S.machines.length > 1 ? badge(mach(s.pc) || { name: s.pc, cls: "" }) : ""}
+        ${s.model_id ? `<span class="llm-smodel">${esc(llmModel(s.model_id)?.name || s.model_id)}</span>` : ""}
         <span class="spacer"></span><span>${ago(s.updated)}</span></div></a>`).join("");
   }
   $$(".crow.hrow", el).forEach((a) => {
@@ -640,12 +791,7 @@ function llmRenderList() {
         if (L.hsessBy?.[s.pc]) L.hsessBy[s.pc] = L.hsessBy[s.pc].filter((x) => x.id !== s.id);
         return llmRenderList();
       }
-      const t = llmTargetInfo();
-      if (!t?.healthy) return toast("Oturum", "Bu oturumu sürdürmek için önce bir model başlat", "warn");
-      try {
-        const r = await post(mach(s.pc), "/api/llm/harness/launch", { harness: s.harness, pc: t.pc, port: t.port, model_id: t.model_id, ctx: t.ctx, session: s.id });
-        llmHarnessToast(r, `${r.model} · oturum: ${s.title}`);
-      } catch (err) { toast("Oturum açılamadı", err.message, "error"); }
+      return llmContinueSession(s);
     };
   });
   $$(".crow:not(.hrow)", el).forEach((a) => {

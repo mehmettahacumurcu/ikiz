@@ -7,24 +7,33 @@ user's own installs and profiles are never touched (opencode: XDG_*, Goose: GOOS
 pi: PI_CODING_AGENT_DIR, Hermes: HERMES_HOME). Each harness also gets a stdio MCP server (mcp_local.py) with an
 ask_claude tool, so the local model can consult Claude through this agent. Sessions can be listed, reopened and
 deleted from the panel.
+
+A harness opens in a working folder the user picks on that PC (default ~\\llm-sohbet); its file and shell tools work
+there. Each harness records a session's folder and model itself (opencode/Goose/Hermes in their SQLite stores, pi in
+the session file), so "continue" reopens a session in the same folder; ikiz also logs its launches (folder, model,
+profile, ctx) to offer starting the right model again.
 """
 import calendar
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 from . import llm, toolbox, winfront
-from .config import CFG, CONFIG_PATH
+from .config import CFG, CONFIG_PATH, LOG_DIR
 from .system import NO_WINDOW
 
 NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 MCP_LOCAL = Path(__file__).with_name("mcp_local.py")
+LAUNCH_LOG = LOG_DIR / "harness-launches.json"
+RECENT_DIRS = 8
 
 HARNESSES = [
     {"id": "opencode", "name": "opencode", "about": "Terminalde ajan/sohbet arayüzü. Düşünmeyi ayrı gösterir, MCP "
@@ -96,6 +105,68 @@ def work_dir():
     return d
 
 
+# ---- working folders ---------------------------------------------------------
+
+def _norm(p):
+    return os.path.normcase(os.path.normpath(str(p)))
+
+
+def _is_git(p):
+    p = Path(p)
+    return any((d / ".git").exists() for d in (p, *p.parents))
+
+
+def folder_info(path=""):
+    """What the panel shows next to a folder: does it exist on this PC, is it inside a git repository."""
+    p = Path(os.path.expandvars(os.path.expanduser(str(path).strip().strip('"')))) if path else work_dir()
+    ok = p.is_absolute() and p.is_dir()
+    return {"path": str(p), "exists": ok, "git": ok and _is_git(p), "default": _norm(p) == _norm(work_dir())}
+
+
+def resolve_dir(folder):
+    """The folder a harness opens in: the user's choice (must exist on this PC) or the default chat folder."""
+    if not folder:
+        return work_dir()
+    p = Path(os.path.expandvars(os.path.expanduser(str(folder).strip().strip('"'))))
+    if not p.is_absolute():
+        raise ValueError(f"Klasör tam yol olmalı (ör. C:\\projeler\\site): {folder}")
+    if not p.is_dir():
+        raise FileNotFoundError(f"Klasör {CFG['name']} PC'sinde yok: {p}")
+    return p.resolve()
+
+
+def dirs():
+    """The default folder and the recently used ones (newest first) on this PC."""
+    return {"pc": CFG["name"], "default": str(work_dir()),
+            "recent": [folder_info(d) for d in CFG["llm"].get("harness_dirs") or []]}
+
+
+def _remember_dir(p):
+    from .config import save
+    if _norm(p) != _norm(work_dir()):
+        rest = [d for d in CFG["llm"].get("harness_dirs") or [] if _norm(d) != _norm(p)]
+        CFG["llm"]["harness_dirs"] = [str(p)] + rest[:RECENT_DIRS - 1]
+    save(CFG)
+
+
+_log_lock = threading.Lock()
+
+
+def _launches():
+    try:
+        data = json.loads(LAUNCH_LOG.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _log_launch(entry):
+    with _log_lock:
+        data = (_launches() + [entry])[-300:]
+        LAUNCH_LOG.parent.mkdir(parents=True, exist_ok=True)
+        LAUNCH_LOG.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
 def _env(hid):
     """Environment that keeps a harness' settings and sessions inside tools\\<id>\\home."""
     home = toolbox.home_dir(hid)
@@ -138,7 +209,8 @@ def _opencode(m, base, ctx, session):
 
 def _goose(m, base, ctx, session):
     ext = " ".join(f"{k}={v}" for k, v in _mcp_env().items() if k != "PYTHONIOENCODING")
-    args = ["session", "--provider", "openai", "--model", m["id"],
+    # ikiz's Goose home has no config.yaml, so the file/shell tools (the "developer" builtin) are added here
+    args = ["session", "--provider", "openai", "--model", m["id"], "--with-builtin", "developer",
             "--with-extension", f'ikiz-claude:{ext} "{_python()}" "{MCP_LOCAL}"']
     if session:
         args += ["--resume", "--session-id", session]
@@ -191,8 +263,9 @@ def _hermes(m, base, ctx, session):
 BUILDERS = {"opencode": _opencode, "goose": _goose, "pi": _pi, "hermes": _hermes}
 
 
-def launch(hid, model_pc, port, model_id, ctx=None, session=None):
-    """Opens harness `hid` in a new console window on this PC, talking to model_id on model_pc's llama-server."""
+def launch(hid, model_pc, port, model_id, ctx=None, session=None, folder=None, profile=None):
+    """Opens harness `hid` in a new console window on this PC, talking to model_id on model_pc's llama-server, in
+    `folder` (default: the chat folder; a resumed session without one opens where it was)."""
     h = _h(hid)
     exe = _exe(hid)
     if not exe:
@@ -202,28 +275,35 @@ def launch(hid, model_pc, port, model_id, ctx=None, session=None):
     ctx = int(ctx or 32768)
     if hid == "hermes" and ctx < 65536:
         pass  # Hermes warns below 64k but works; the panel shows the note
+    if session and not folder:
+        folder = next((s.get("dir") for s in sessions() if s["harness"] == hid and s["id"] == session), None)
+    cwd = resolve_dir(folder)
     args, env = BUILDERS[hid](m, base, ctx, session)
     full_env = {**os.environ, **_env(hid), **env}
     for k in ("IKIZ_CONFIG", "IKIZ_LOG_DIR", "IKIZ_LLM_CHATS"):  # a test agent's paths must not leak into the app
         full_env.pop(k, None)
     before = winfront.top_windows()
-    proc = subprocess.Popen(exe + args, cwd=work_dir(), env=full_env, creationflags=NEW_CONSOLE)
+    proc = subprocess.Popen(exe + args, cwd=cwd, env=full_env, creationflags=NEW_CONSOLE)
     CFG["llm"]["harness"] = hid
+    _remember_dir(cwd)
+    _log_launch({"h": hid, "dir": str(cwd), "model": model_id, "profile": profile, "model_pc": model_pc, "ctx": ctx,
+                 "sid": session, "t": time.time()})
     _forget_sessions()
     # the agent runs in the background, so Windows may leave the new window behind the browser: find it (with
     # Windows Terminal as the default terminal it is WT's window, not our child's) and bring it forward
     win = winfront.front_after_launch(before)
     return {"ok": True, "pid": proc.pid, "harness": h["name"], "pc": CFG["name"], "model": m["name"], "endpoint": base,
-            "window": win["title"], "front": win["front"], "front_how": win["how"]}
+            "window": win["title"], "front": win["front"], "front_how": win["how"], "dir": str(cwd),
+            "git": _is_git(cwd)}
 
 
 # ---- sessions --------------------------------------------------------------
 
-def _run(hid, args, timeout=30):
+def _run(hid, args, timeout=30, cwd=None):
     exe = _exe(hid)
     env = {**os.environ, **_env(hid), "PYTHONIOENCODING": "utf-8"}
     r = subprocess.run(exe + args, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env,
-                       creationflags=NO_WINDOW, cwd=work_dir())
+                       creationflags=NO_WINDOW, cwd=cwd or work_dir())
     return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 
 
@@ -234,24 +314,101 @@ def _json_in(text):
 
 def _utc(ts):
     try:
-        return calendar.timegm(time.strptime(str(ts)[:19], "%Y-%m-%dT%H:%M:%S"))
+        return calendar.timegm(time.strptime(str(ts)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S"))
     except ValueError:
         return 0
+
+
+def _model_of(raw, key):
+    """The model id inside a harness' JSON model field (opencode: id, Goose: model_name), or the plain value."""
+    try:
+        v = json.loads(raw)
+        return v.get(key) if isinstance(v, dict) else raw
+    except (TypeError, ValueError):
+        return raw
+
+
+def _db_rows(path, sql, args=()):
+    # read-only: the harness may be running and writing to it
+    if not Path(path).is_file():
+        return []
+    with closing(sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=3)) as c:
+        return c.execute(sql, args).fetchall()
+
+
+def _opencode_db(limit):
+    rows = _db_rows(toolbox.home_dir("opencode") / "data" / "opencode" / "opencode.db",
+                    "SELECT id, title, directory, model, time_created, time_updated FROM session "
+                    "WHERE parent_id IS NULL AND time_archived IS NULL ORDER BY time_updated DESC LIMIT ?", (limit,))
+    return [{"harness": "opencode", "id": i, "title": t or i, "dir": d, "model_id": _model_of(m, "id"),
+             "created": (tc or 0) / 1000, "updated": (tu or 0) / 1000} for i, t, d, m, tc, tu in rows]
+
+
+def _goose_db(limit):
+    rows = _db_rows(toolbox.home_dir("goose") / "data" / "sessions" / "sessions.db",
+                    "SELECT id, name, working_dir, model_config_json, created_at, updated_at FROM sessions "
+                    "WHERE session_type = 'user' AND archived_at IS NULL AND parent_session_id IS NULL "
+                    "ORDER BY updated_at DESC LIMIT ?", (limit,))
+    return [{"harness": "goose", "id": i, "title": n or i, "dir": d, "model_id": _model_of(m, "model_name"),
+             "created": _utc(c), "updated": _utc(u)} for i, n, d, m, c, u in rows]
+
+
+def _hermes_db(limit):
+    rows = _db_rows(toolbox.home_dir("hermes") / "state.db",
+                    "SELECT s.id, s.title, s.cwd, s.model, s.started_at, "
+                    "COALESCE((SELECT MAX(timestamp) FROM messages WHERE session_id = s.id), s.ended_at, s.started_at), "
+                    "(SELECT content FROM messages WHERE session_id = s.id AND role = 'user' ORDER BY id LIMIT 1) "
+                    "FROM sessions s WHERE s.source = 'cli' AND s.parent_session_id IS NULL "
+                    "AND COALESCE(s.archived, 0) = 0 ORDER BY s.started_at DESC LIMIT ?", (limit,))
+    return [{"harness": "hermes", "id": i, "title": (t or first or i)[:80], "dir": d, "model_id": m,
+             "created": st or 0, "updated": up or st or 0} for i, t, d, m, st, up, first in rows]
+
+
+def _cli_sessions(hid, limit):
+    """The harness' own listing command, used when its store can't be read (newer format...)."""
+    if hid == "opencode":
+        _, so, _ = _run(hid, ["session", "list", "--format", "json", "-n", str(limit)])
+        return [{"harness": hid, "id": s["id"], "title": s.get("title") or s["id"], "dir": s.get("directory"),
+                 "updated": (s.get("updated") or 0) / 1000, "created": (s.get("created") or 0) / 1000}
+                for s in _json_in(so)]
+    if hid == "goose":
+        _, so, _ = _run(hid, ["session", "list", "--format", "json", "--limit", str(limit)])
+        return [{"harness": hid, "id": s.get("id"), "title": s.get("name") or s.get("id"), "dir": s.get("working_dir"),
+                 "updated": _utc(s.get("updated_at") or s.get("created_at")), "created": _utc(s.get("created_at"))}
+                for s in _json_in(so)]
+    # Hermes: a text table "Preview | Workspace | Last Active | Src | ID" (the ID starts with the local start time)
+    _, so, _ = _run(hid, ["sessions", "list", "--limit", str(limit)])
+    out = []
+    for line in so.splitlines():
+        m = re.search(r"(\d{8}_\d{6}_\w+)\s*$", line)
+        if not m:
+            continue
+        try:
+            ts = time.mktime(time.strptime(m.group(1)[:15], "%Y%m%d_%H%M%S"))
+        except ValueError:
+            ts = 0
+        out.append({"harness": hid, "id": m.group(1), "title": line[:38].strip() or m.group(1), "updated": ts,
+                    "created": ts})
+    return out
 
 
 def _pi_sessions():
     out = []
     for f in (toolbox.home_dir("pi") / "sessions").rglob("*.jsonl"):
-        title, sid = None, f.stem.split("_", 1)[-1]
+        title, sid, cwd, model, created = None, f.stem.split("_", 1)[-1], None, None, 0
         try:
             with open(f, encoding="utf-8") as fh:
                 for i, line in enumerate(fh):
-                    if i > 200:
+                    if i > 400 or (title and model and cwd):
                         break
                     e = json.loads(line)
                     if e.get("type") == "session":
-                        sid = e.get("id") or sid
+                        sid, cwd = e.get("id") or sid, e.get("cwd") or cwd
+                        created = _utc(e.get("timestamp")) or created
+                    elif e.get("type") == "model_change":
+                        model = e.get("modelId") or model
                     msg = e.get("message") or {}
+                    model = model or msg.get("model")
                     if not title and msg.get("role") == "user":
                         c = msg.get("content")
                         title = c if isinstance(c, str) else " ".join(
@@ -259,7 +416,7 @@ def _pi_sessions():
         except (OSError, ValueError):
             continue
         out.append({"harness": "pi", "id": sid, "title": (title or f.stem)[:80], "updated": f.stat().st_mtime,
-                    "dir": str(work_dir()), "file": str(f)})
+                    "created": created or f.stat().st_ctime, "dir": cwd, "model_id": model, "file": str(f)})
     return out
 
 
@@ -268,8 +425,8 @@ _sess_lock = threading.Lock()
 
 
 def sessions(limit=40, fresh=False):
-    """Sessions of the harnesses ikiz runs, cached ~60 s: listing starts each harness' CLI, and the panel asks often.
-    One listing at a time; callers that arrive meanwhile get its result."""
+    """Sessions of the harnesses ikiz runs, cached ~60 s (the panel asks often). One listing at a time; callers that
+    arrive meanwhile get its result."""
     with _sess_lock:
         if not fresh and _sess["data"] is not None and time.time() - _sess["ts"] < 60:
             return _sess["data"]
@@ -282,41 +439,42 @@ def _forget_sessions():
     _sess["data"] = None
 
 
+def _with_launch_info(out):
+    """Adds what ikiz knows from its own launches: the profile/ctx/model PC a session last ran with (a resumed session
+    by its id; a new one by the launch of the same harness in the same folder just before it was created)."""
+    log = _launches()
+    for s in out:
+        hit = [e for e in log if e.get("h") == s["harness"] and e.get("sid") == s["id"]]
+        if not hit and s.get("dir"):
+            hit = [e for e in log if e.get("h") == s["harness"] and not e.get("sid")
+                   and _norm(e.get("dir") or "") == _norm(s["dir"]) and e.get("t", 0) <= (s.get("created") or 0) + 5]
+        if hit:
+            e = hit[-1]
+            s["model_id"] = s.get("model_id") or e.get("model")
+            if s["model_id"] == e.get("model"):  # the harness may say another model: then the profile is not for it
+                s.update(profile=e.get("profile"), ctx=e.get("ctx"), model_pc=e.get("model_pc"))
+        s["dir_exists"] = bool(s.get("dir")) and Path(s["dir"]).is_dir()
+    return out
+
+
 def _list_sessions(limit=40):
-    """Sessions of the harnesses ikiz runs (their homes are ikiz's own), newest first."""
+    """Sessions of the harnesses ikiz runs (their homes are ikiz's own), newest first, with folder and model. Read
+    from each harness' own store (read-only); its CLI listing is the fallback."""
     out = []
+    readers = {"opencode": _opencode_db, "goose": _goose_db, "hermes": _hermes_db, "pi": lambda _: _pi_sessions()}
     for hid in IDS:
         if not _exe(hid):
             continue
         try:
-            if hid == "opencode":
-                _, so, _ = _run(hid, ["session", "list", "--format", "json", "-n", str(limit)])
-                out += [{"harness": hid, "id": s["id"], "title": s.get("title") or s["id"],
-                         "updated": (s.get("updated") or 0) / 1000, "dir": s.get("directory")} for s in _json_in(so)]
-            elif hid == "goose":
-                _, so, _ = _run(hid, ["session", "list", "--format", "json", "--limit", str(limit)])
-                out += [{"harness": hid, "id": s.get("id"), "title": s.get("name") or s.get("id"),
-                         "updated": _utc(s.get("updated_at") or s.get("created_at")), "dir": s.get("working_dir")}
-                        for s in _json_in(so)]
-            elif hid == "pi":
-                out += _pi_sessions()
-            elif hid == "hermes":
-                # a text table: Preview | Workspace | Last Active | Src | ID (the ID starts with the local start time)
-                _, so, _ = _run(hid, ["sessions", "list", "--limit", str(limit)])
-                for line in so.splitlines():
-                    m = re.search(r"(\d{8}_\d{6}_\w+)\s*$", line)
-                    if not m:
-                        continue
-                    try:
-                        ts = time.mktime(time.strptime(m.group(1)[:15], "%Y%m%d_%H%M%S"))
-                    except ValueError:
-                        ts = 0
-                    out.append({"harness": hid, "id": m.group(1), "title": line[:38].strip() or m.group(1),
-                                "updated": ts, "dir": str(work_dir())})
+            try:
+                out += readers[hid](limit)
+            except sqlite3.Error:
+                out += _cli_sessions(hid, limit)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError):
             continue
     out = [s for s in out if s.get("id")]
-    return sorted(out, key=lambda s: s["updated"] or 0, reverse=True)[:limit * 2]
+    out = sorted(out, key=lambda s: s["updated"] or 0, reverse=True)[:limit * 2]
+    return _with_launch_info(out)
 
 
 def delete_session(hid, sid):
@@ -338,7 +496,9 @@ def delete_session(hid, sid):
                          env={**os.environ, **_env(hid)}, creationflags=NEW_CONSOLE)
         return {"ok": True, "confirm_in_window": True}
     args = ["session", "delete", sid] if hid == "opencode" else ["sessions", "delete", "--yes", sid]
-    code, so, se = _run(hid, args)
+    # opencode keeps sessions per project (the folder's git repository): delete from the session's folder
+    here = found.get("dir") if hid == "opencode" and found.get("dir_exists") else None
+    code, so, se = _run(hid, args, cwd=here)
     if code != 0:
         raise RuntimeError(f"{hid} oturumu silinemedi: {(se or so).strip()[-300:]}")
     return {"ok": True}

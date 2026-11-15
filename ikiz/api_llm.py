@@ -288,16 +288,32 @@ async def harness_list():
 
 @router.post("/harness/launch")
 async def harness_launch(body: dict):
-    """body: harness, pc (where the model runs), port, model_id, ctx, session (resume a harness session)."""
+    """body: harness, pc (where the model runs), port, model_id, ctx, session (resume a harness session), dir (working
+    folder on this PC; empty = the chat folder, or the session's own folder), profile (logged for "continue")."""
     from . import harness
     r = await asyncio.to_thread(harness.launch, body["harness"], body.get("pc"), body.get("port"), body["model_id"],
-                                body.get("ctx"), body.get("session"))
+                                body.get("ctx"), body.get("session"), body.get("dir"), body.get("profile"))
     where = f"{r['pc']} PC'sinde" + (f" '{r['window']}' penceresi" if r.get("window") else " yeni pencere")
     if r.get("front"):
-        bus.emit("llm", f"{r['harness']} açıldı", f"{where} · {r['model']}")
+        bus.emit("llm", f"{r['harness']} açıldı", f"{where} · {r['model']} · {r['dir']}")
     else:
-        bus.emit("llm", f"{r['harness']} açıldı — görev çubuğuna bak", f"{where} öne gelemedi · {r['model']}", "warn")
+        bus.emit("llm", f"{r['harness']} açıldı — görev çubuğuna bak", f"{where} öne gelemedi · {r['model']} · {r['dir']}",
+                 "warn")
     return r
+
+
+@router.get("/harness/dirs")
+async def harness_dirs():
+    """The default working folder and the recently used ones on this PC."""
+    from . import harness
+    return await asyncio.to_thread(harness.dirs)
+
+
+@router.get("/harness/folder")
+async def harness_folder(path: str = ""):
+    """Does this folder exist here, is it in a git repository (the panel warns before a model edits files)."""
+    from . import harness
+    return await asyncio.to_thread(harness.folder_info, path)
 
 
 @router.post("/harness/default")
