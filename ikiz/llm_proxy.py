@@ -346,20 +346,24 @@ def requests_clear():
 
 # ---- live figures ----------------------------------------------------------------
 
-_prev = {}  # slot id -> (time, task id, decoded)
+_prev = {}  # slot id -> recent samples (time, task id, decoded, tokens in context)
+RATE_WINDOW = 5.0
 
 
 def _slot_fields(s):
+    """llama-server b12032 /slots, busy slot: id_task, n_prompt_tokens (tokens in the context so far: grows while the
+    prompt is processed, then with the reply), n_prompt_tokens_processed, n_prompt_tokens_cache,
+    next_token[0].n_decoded. An idle slot has only id, n_ctx, is_processing."""
     nt = s.get("next_token")
     nt = nt[0] if isinstance(nt, list) and nt else nt if isinstance(nt, dict) else {}
     decoded = nt.get("n_decoded", s.get("n_decoded")) or 0
     return {"id": s.get("id", 0), "task": s.get("id_task", s.get("task_id")), "busy": bool(s.get("is_processing")),
-            "decoded": decoded, "n_ctx": s.get("n_ctx"),
-            "past": s.get("n_past", s.get("n_tokens", s.get("n_prompt_tokens")))}
+            "decoded": decoded, "n_ctx": s.get("n_ctx"), "cached": s.get("n_prompt_tokens_cache"),
+            "past": s.get("n_prompt_tokens", s.get("n_past"))}
 
 
 async def live():
-    """What the model on this PC is doing now: state, generation speed, tokens, context, recent answers."""
+    """What the model on this PC is doing now: state, prompt/generation speed, tokens, context, recent answers."""
     info = await asyncio.to_thread(llm.server_info)
     out = {"pc": CFG["name"], "t": time.time(), "log": log_on(), **{k: info.get(k) for k in (
         "running", "healthy", "model_id", "model_name", "profile", "profile_label", "ctx", "rpc", "thinking")}}
@@ -375,24 +379,32 @@ async def live():
         slots = [_slot_fields(s) for s in r.json()] if r.status_code == 200 else []
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         slots = []
-    state, tps, decoded, past = "idle", None, None, None
+    state, tg, pp, decoded, past, cached = "idle", None, None, None, None, None
     for s in slots:
-        p = _prev.get(s["id"])
-        _prev[s["id"]] = (now, s["task"], s["decoded"])
+        # rates over the samples of this task in the last RATE_WINDOW seconds: llama-server moves the prompt in
+        # batch-size steps and MTP drafts come in bursts, so two neighbouring samples would jump between 0 and peaks
+        h = _prev.setdefault(s["id"], deque(maxlen=16))
+        h.append((now, s["task"], s["decoded"], s["past"] or 0))
+        win = [x for x in h if x[1] == s["task"] and now - x[0] <= RATE_WINDOW]
         if not s["busy"]:
             continue
-        decoded, past = s["decoded"], s["past"]
+        decoded, past, cached = s["decoded"], s["past"], s["cached"]
+        first = win[0] if len(win) > 1 and now - win[0][0] >= 0.8 else None
         if s["decoded"] == 0:
             state = "prompt"
+            if first and (s["past"] or 0) >= first[3]:
+                pp = round(((s["past"] or 0) - first[3]) / (now - first[0]), 1)
             continue
         state = "gen"
-        if p and p[1] == s["task"] and now > p[0] and s["decoded"] >= p[2]:
-            tps = round((s["decoded"] - p[2]) / (now - p[0]), 1)
+        gen = [x for x in win if x[2] > 0]  # from the first generated token: prompt time must not count
+        if len(gen) > 1 and now - gen[0][0] >= 0.8 and s["decoded"] >= gen[0][2]:
+            tg = round((s["decoded"] - gen[0][2]) / (now - gen[0][0]), 1)
     if state == "idle" and out["inflight"]:
         state = "prompt"  # a request reached us but the slot has not taken it yet
-    out.update(state=state, tg_tps=tps, decoded=decoded, slots=len(slots))
+    out.update(state=state, tg_tps=tg, pp_tps=pp, decoded=decoded, prompt_done=past if state == "prompt" else None,
+               cached=cached, slots=len(slots))
     last = out["last"] or {}
-    if past is None and last:  # the slot does not say: the last answer's prompt + reply
+    if past is None and last:  # idle: the last answer's prompt + reply
         past = (last.get("prompt_n") or 0) + (last.get("cache_n") or 0) + (last.get("predicted_n") or 0)
     out["ctx_used"] = past
     return out

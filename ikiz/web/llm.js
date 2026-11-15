@@ -14,7 +14,8 @@ function llmOpenPref() {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem("ikiz-llm-open") || "null"); } catch { /* no storage */ }
     // default: PC1 (where the user sits), else the PC serving this panel
-    L.open = { harness: saved?.harness || "", pc: saved?.pc || (mach("PC1") ? "PC1" : llmSelf()?.name) };
+    L.open = { harness: saved?.harness || "", pc: saved?.pc || (mach("PC1") ? "PC1" : llmSelf()?.name),
+      dirs: saved?.dirs || {}, log: !!saved?.log };
   }
   if (!mach(L.open.pc)) L.open.pc = llmSelf()?.name;
   return L.open;
@@ -1180,10 +1181,11 @@ const llmHelperOf = (pc) => Object.values(LV.data).find((d) => d?.running && d.p
 
 function llmLiveState(d) {
   const st = LIVE_STATE[d.state] || d.state || "";
-  if (d.state === "gen") return `<b class="ok">${st} ${tps(d.tg_tps)} t/s</b> · ${ktok(d.decoded)} token`;
+  if (d.state === "gen") return `<b class="ok">${st}${d.tg_tps != null ? ` ${tps(d.tg_tps)} t/s` : ""}</b> · ${ktok(d.decoded)} token`;
   if (d.state === "prompt") {
     const q = d.inflight?.[0];
-    return `<b class="warn-t">${st}…</b>${q ? ` <span class="faint">${esc(q.client)} · ${q.secs} sn</span>` : ""}`;
+    const done = d.prompt_done ? ` · ${ktok(d.prompt_done)} token${d.pp_tps ? ` · ${tps(d.pp_tps)} t/s` : ""}` : "";
+    return `<b class="warn-t">${st}${done}</b>${q ? ` <span class="faint">${esc(q.client)} · ${q.secs} sn</span>` : ""}`;
   }
   const l = d.last;
   return `<span class="faint">${st}${l?.tg_tps ? ` · son: ${tps(l.tg_tps)} t/s üretim, ${tps(l.pp_tps)} t/s prompt` : ""}</span>`;
@@ -1204,11 +1206,11 @@ function llmLiveLine(pc) {
 function llmSpark(pc) {
   const h = LV.hist[pc] || [];
   if (h.length < 2) return "";
-  const now = Date.now(), max = Math.max(10, ...h.map((p) => p.v));
+  const now = Date.now(), top = Math.max(...h.map((p) => p.v)), max = Math.max(10, top);
   const pts = h.map((p) => `${(((p.t - (now - LIVE_SPAN)) / LIVE_SPAN) * 300).toFixed(1)},${(40 - (p.v / max) * 38).toFixed(1)}`).join(" ");
   return `<svg class="llm-spark" viewBox="0 0 300 40" preserveAspectRatio="none" aria-label="son 3 dakikada üretim hızı">
     <polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
-    <div class="faint small llm-spark-k">son 3 dk · en yüksek ${tps(max)} t/s</div>`;
+    <div class="faint small llm-spark-k">son 3 dk · ${top > 0 ? `en yüksek ${tps(top)} t/s` : "üretim yok"}</div>`;
 }
 
 function llmGpuLine(pc) {
@@ -1225,7 +1227,8 @@ function llmLiveCard(d) {
       <span class="small faint">${esc(d.profile_label || "")}</span><span class="spacer"></span>${llmLiveState(d)}</div>
     <div class="llm-lc-grid">
       <div><div class="k">Üretim</div><div class="v">${tps(d.state === "gen" ? d.tg_tps : l.tg_tps)}<small> t/s</small></div><div class="s">${d.state === "gen" ? "şu an" : "son cevap"}</div></div>
-      <div><div class="k">Prompt işleme</div><div class="v">${tps(l.pp_tps)}<small> t/s</small></div><div class="s">son cevap${l.prompt_n != null ? ` · ${ktok(l.prompt_n)} token` : ""}${l.cache_n ? ` (+${ktok(l.cache_n)} önbellek)` : ""}</div></div>
+      ${d.state === "prompt" ? `<div><div class="k">Prompt işleme</div><div class="v">${tps(d.pp_tps)}<small> t/s</small></div><div class="s">şu an · ${ktok(d.prompt_done)} token işlendi${d.cached ? ` (${ktok(d.cached)} önbellekten)` : ""}</div></div>`
+        : `<div><div class="k">Prompt işleme</div><div class="v">${tps(l.pp_tps)}<small> t/s</small></div><div class="s">son cevap${l.prompt_n != null ? ` · ${ktok(l.prompt_n)} token` : ""}${l.cache_n ? ` (+${ktok(l.cache_n)} önbellek)` : ""}</div></div>`}
       <div><div class="k">Üretilen</div><div class="v">${ktok(d.state === "gen" ? d.decoded : l.predicted_n)}<small> token</small></div><div class="s">${d.state === "gen" ? "bu cevapta" : "son cevapta"}</div></div>
       <div><div class="k">Context</div><div class="v">${ktok(used)}<small> / ${kctx(d.ctx || 0)}</small></div>${bar(pctv, 80, 95)}</div>
     </div>
