@@ -3,67 +3,43 @@ import asyncio
 import contextlib
 import os
 import secrets
+import threading
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import __version__, audio, claude, deskflow, discovery, files, llm
+from . import __version__, api_claude, api_setup, api_tools, audio, claude, deskflow, discovery, files, llm, runs
+from . import restart as restarter
 from .config import CFG, peer_by_name
 from .events import bus
 from .mcp_server import mcp
-from .system import lan_ip, run_command, sampler
+from .system import kill_tree, lan_ip, run_command, sampler
 
 WEB = Path(__file__).parent / "web"
 PUBLIC = {"/api/hello", "/api/local-token"}
 
 
-class PeerWatch:
-    """Notices when the other PC's agent goes away or comes back."""
-
-    def __init__(self):
-        self.up = {}
-        self.tick = 0
-
-    def __call__(self):
-        self.tick += 1
-        if self.tick % 5:
-            return
-        for p in CFG["peers"]:
-            if not p.get("url"):
-                continue
-            try:
-                ok = httpx.get(f"{p['url']}/api/hello", timeout=2).status_code == 200
-            except httpx.HTTPError:
-                ok = False
-            was = self.up.get(p["name"])
-            if was is not None and was != ok:
-                bus.emit("peer", f"{p['name']} {'bağlandı' if ok else 'bağlantısı koptu'}", p["url"],
-                         "success" if ok else "error")
-            self.up[p["name"]] = ok
-
-
-peer_watch = PeerWatch()
-peer_watch.__name__ = "peers"
-
-
 @contextlib.asynccontextmanager
 async def lifespan(_app):
     # DHCP may have given this PC an address a peer used to have; never talk to ourselves as a peer
-    for p in CFG["peers"]:
-        if p.get("url") and urlsplit(p["url"]).hostname in (lan_ip(), "127.0.0.1", "localhost"):
-            p["url"] = ""
+    # (the discovery watcher keeps doing this while running, together with the /api/hello name check)
+    discovery.drop_self()
     sampler.add_watcher(claude.watch)
-    sampler.add_watcher(peer_watch)
     sampler.start()
     audio.start_listener()
+    threading.Thread(target=runs.cli, daemon=True).start()  # warm the Claude CLI probe: list_pcs on peers needs it at once
     if os.environ.get("IKIZ_HOST", "0.0.0.0") != "127.0.0.1":
         discovery.start()
+    else:
+        # local-only test instance: no LAN beacons; a loopback listener only when a test port is given
+        discovery.start(beacons=False, bind="127.0.0.1" if os.environ.get("IKIZ_DISCOVERY_PORT") else None)
     bus.emit("system", f"{CFG['name']} ajanı başladı", f"{lan_ip()}:{CFG['port']}")
     async with mcp.session_manager.run():
         yield
@@ -72,16 +48,24 @@ async def lifespan(_app):
 app = FastAPI(title="ikiz", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
 for route in mcp.streamable_http_app().routes:
     app.router.routes.append(route)
+app.include_router(api_claude.router)
+app.include_router(api_tools.router)
+app.include_router(api_setup.router)
 
 
 @app.middleware("http")
 async def auth(request: Request, call_next):
     path = request.url.path
+    # X-Ikiz-Target: the caller meant another PC; its address is stale and now belongs to us
+    target = request.headers.get("x-ikiz-target", "")
+    if target and target.lower() != CFG["name"].lower():
+        return JSONResponse({"error": f"bu adres artık {target} değil, {CFG['name']} (adres değişmiş; keşif "
+                                      "güncellenince tekrar dene)"}, status_code=409)
     public = path in PUBLIC or path == "/api/pair" or path.startswith("/api/pair/")
     if request.method != "OPTIONS" and (path.startswith("/api") or path.startswith("/mcp")) and not public:
         header = request.headers.get("authorization", "")
         token = header.removeprefix("Bearer ").strip() or request.query_params.get("token", "")
-        if token != CFG["token"]:
+        if not secrets.compare_digest(token.encode(), CFG["token"].encode()):
             return JSONResponse({"error": "Yetkisiz: token yanlış"}, status_code=401)
     return await call_next(request)
 
@@ -89,12 +73,49 @@ async def auth(request: Request, call_next):
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
+def _error_status(exc):
+    if isinstance(exc, PermissionError):
+        return 403
+    if isinstance(exc, (FileNotFoundError, LookupError)):
+        return 404
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return 504
+    if isinstance(exc, (ConnectionError, httpx.HTTPError)):
+        return 502
+    return 400
+
+
+def _error_text(exc):
+    if isinstance(exc, KeyError) and exc.args:  # str(KeyError) wraps the message in quotes
+        return str(exc.args[0])
+    return str(exc) or exc.__class__.__name__
+
+
+async def expected_error(_request, exc):
+    """Errors the API raises on purpose (bad input, missing file, PC off...): JSON, no traceback in the log."""
+    return JSONResponse({"error": _error_text(exc)}, status_code=_error_status(exc))
+
+
+for _cls in (ValueError, LookupError, OSError, RuntimeError, httpx.HTTPError):
+    app.add_exception_handler(_cls, expected_error)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error(_request, exc):
+    return JSONResponse({"error": str(exc.detail)}, status_code=exc.status_code, headers=getattr(exc, "headers", None))
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request, exc):
+    first = (exc.errors() or [{}])[0]
+    where = ".".join(str(x) for x in first.get("loc", ()) if x != "body")
+    return JSONResponse({"error": f"Geçersiz istek: {where} {first.get('msg', '')}".strip()}, status_code=422)
+
+
 @app.exception_handler(Exception)
-async def errors(_request, exc):
-    status = 404 if isinstance(exc, (FileNotFoundError, KeyError)) else 400
-    if isinstance(exc, HTTPException):
-        status = exc.status_code
-    return JSONResponse({"error": str(exc) or exc.__class__.__name__}, status_code=status)
+async def unexpected_error(_request, exc):
+    # a real bug: Starlette still logs the traceback after this answer
+    return JSONResponse({"error": _error_text(exc)}, status_code=500)
 
 
 # ---- panel ----------------------------------------------------------------
@@ -109,7 +130,8 @@ async def index():
 
 @app.get("/api/hello")
 async def hello():
-    return {"name": CFG["name"], "version": __version__, "ip": lan_ip()}
+    return {"name": CFG["name"], "version": __version__, "ip": lan_ip(), "host": discovery.HOST,
+            "models_allowed": bool(CFG.get("models_allowed", True))}
 
 
 @app.get("/api/local-token")
@@ -122,8 +144,9 @@ async def local_token(request: Request):
 
 @app.get("/api/peers")
 async def peers():
-    me = {"name": CFG["name"], "url": f"http://{lan_ip()}:{CFG['port']}", "self": True}
-    return [me] + [{"name": p["name"], "url": p["url"], "self": False} for p in CFG["peers"]]
+    me = {"name": CFG["name"], "url": f"http://{lan_ip()}:{CFG['port']}", "self": True, "online": True}
+    return [me] + [{"name": p["name"], "url": p.get("url") or "", "self": False, "online": discovery.online(p["name"])}
+                   for p in CFG["peers"]]
 
 
 @app.get("/api/status")
@@ -220,15 +243,11 @@ async def deskflow_status():
 
 @app.post("/api/deskflow/{action}")
 async def deskflow_action(action: str):
-    if action == "start":
-        return deskflow.start()
-    if action == "stop":
-        return deskflow.stop()
-    if action == "restart":
-        deskflow.stop()
-        await asyncio.sleep(1)
-        return deskflow.start()
-    raise HTTPException(404, action)
+    fn = {"start": deskflow.start, "stop": deskflow.stop, "restart": deskflow.restart}.get(action)
+    if not fn:
+        raise HTTPException(404, action)
+    # start waits for the core to come up: keep it off the event loop
+    return await asyncio.to_thread(fn)
 
 
 # ---- audio ----------------------------------------------------------------
@@ -355,13 +374,76 @@ async def mcp_relay(name: str, request: Request):
     header = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
     if header != CFG["token"]:
         return JSONResponse({"error": "Yetkisiz: token yanlış"}, status_code=401)
-    peer = peer_by_name(name)
     keep = ("accept", "content-type", "authorization", "mcp-session-id", "mcp-protocol-version", "last-event-id")
     headers = {k: v for k, v in request.headers.items() if k.lower() in keep}
-    async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=None)) as c:
-        r = await c.request(request.method, f"{peer['url']}/mcp", content=await request.body(), headers=headers)
-    out = {k: v for k, v in r.headers.items() if k.lower() in ("content-type", "mcp-session-id")}
-    return Response(r.content, status_code=r.status_code, headers=out)
+    body = await request.body()
+    for attempt in range(2):
+        peer = await verified_peer(name, fresh=attempt > 0)
+        headers["X-Ikiz-Target"] = peer["name"]
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=None)) as c:
+                r = await c.request(request.method, f"{peer['url']}/mcp", content=body, headers=headers)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if attempt:
+                raise ConnectionError(f"{peer['name']} PC'sine ulaşılamadı (son bilinen adres {peer['url']})") from None
+            continue  # nothing was delivered: re-verify the address and try once more
+        if r.status_code == 409 and not attempt:
+            continue  # that address now belongs to another PC (it refused before running anything)
+        out = {k: v for k, v in r.headers.items() if k.lower() in ("content-type", "mcp-session-id")}
+        return Response(r.content, status_code=r.status_code, headers=out)
+    raise ConnectionError(f"{name}: adres doğrulanamadı")
+
+
+async def verified_peer(name, fresh=False):
+    """peer_by_name, but only once its URL answered /api/hello with that name recently (see discovery)."""
+    peer = peer_by_name(name)
+    if fresh or not discovery.trusted(peer):
+        st = await asyncio.to_thread(discovery.check, peer["name"])
+        if not st or not st["online"]:
+            why = (st or {}).get("error") or "yanıt yok"
+            raise ConnectionError(f"{peer['name']} PC'sine ulaşılamadı ({why}; son bilinen adres {peer.get('url') or '-'})")
+        peer = peer_by_name(name)
+    return peer
+
+
+# ---- setup ----------------------------------------------------------------
+
+# ---- restart ----------------------------------------------------------------
+
+@app.post("/api/restart")
+async def restart(request: Request):
+    """Restarts this agent in place (e.g. after new code was copied in): a detached helper waits for this
+    process to exit and the port to free up, then starts `pythonw -m ikiz` again with the same environment."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    force = bool(isinstance(body, dict) and body.get("force"))
+    from . import runs, tools
+
+    busy_runs = [r for r in runs.list_runs() if r["state"] == "running"]
+    busy_jobs = [j for j in list(tools.jobs.values()) if j.state == "running"]
+    from . import chat_queue
+    queued = chat_queue.count()
+    if (busy_runs or busy_jobs or queued) and not force:
+        raise HTTPException(409, f"Çalışan {len(busy_runs)} Claude işi, kuyrukta bekleyen {queued} mesaj ve {len(busy_jobs)} arka plan işi var; "
+                                 "yeniden başlatma çalışanları durdurur (kuyruktakiler dosyada saklanır, yeniden başlayınca beklemede kalır). "
+                                 "Yine de yapmak için force: true gönder.")
+    helper = await asyncio.to_thread(restarter.schedule, CFG["port"])
+    bus.emit("system", f"{CFG['name']} ajanı yeniden başlatılıyor", f"yardımcı süreç {helper}", "warn")
+
+    def bye():
+        for r in busy_runs:
+            with contextlib.suppress(Exception):
+                runs.stop(r["id"])
+        for j in busy_jobs:
+            with contextlib.suppress(Exception):
+                kill_tree(j.proc.pid)
+        os._exit(0)
+
+    threading.Timer(0.8, bye).start()  # after this answer has left
+    return {"ok": True, "pid": os.getpid(), "helper_pid": helper,
+            "message": f"{CFG['name']} ajanı birkaç saniye içinde yeniden başlayacak."}
 
 
 # ---- setup ----------------------------------------------------------------

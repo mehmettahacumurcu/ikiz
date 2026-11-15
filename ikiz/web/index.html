@@ -5,13 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ikiz</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='7' width='12' height='18' rx='3' fill='%238b7cf6'/%3E%3Crect x='17' y='7' width='12' height='18' rx='3' fill='%2322c3a6'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=16">
 </head>
 <body>
   <aside class="nav">
     <div class="brand"><span class="logo"><i></i><i></i></span>ikiz</div>
     <nav id="menu">
       <a href="#genel" data-view="genel">Genel bakış</a>
+      <a href="#projeler" data-view="projeler" hidden>Projeler <b class="count" id="proj-count" title="Uzaktan çalışan Claude işleri"></b></a>
       <a href="#claude" data-view="claude">Claude <b class="count" id="claude-count"></b></a>
       <a href="#dosyalar" data-view="dosyalar">Dosyalar</a>
       <a href="#terminal" data-view="terminal">Terminal</a>
@@ -46,6 +47,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>

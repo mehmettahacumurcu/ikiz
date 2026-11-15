@@ -1,33 +1,62 @@
-"""Setup helper called by kur.ps1: writes config.json and registers every PC's MCP server in Claude Code.
+"""Setup helper called by kur.ps1: writes config.json and registers the single `ikiz` MCP server in Claude Code.
 
-    python -m ikiz.kur --ad PC2 --esler "PC1=http://192.168.1.100:7777" [--token X]
+    python -m ikiz.kur --ad PC2 --eslestir 192.168.1.100 [--token X]
+    python -m ikiz.kur --mcp-only        # only redo the MCP registration from the existing config.json
 """
 import argparse
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 from .config import CFG, save
 
+SERVER = "ikiz"
 
-def register_mcp(name, url, token):
-    server = f"ikiz-{name.lower()}"
+
+def claude_json_path():
+    return Path.home() / ".claude.json"
+
+
+def _is_legacy(name, entry):
+    """Old per-PC registrations: ikiz-<name> pointing at an ikiz /mcp endpoint (local or peer relay)."""
+    url = str(entry.get("url", "")) if isinstance(entry, dict) else ""
+    return name.lower().startswith("ikiz-") and "/mcp" in url
+
+
+def register_mcp(url, token, path=None):
+    """Registers ONE `ikiz` MCP server (user scope) and removes legacy `ikiz-<name>` entries.
+
+    Uses the claude CLI when available, else edits ~/.claude.json directly (path is injectable for tests).
+    The direct edit preserves every other key and replaces the file atomically."""
+    path = Path(path) if path else claude_json_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    except ValueError as e:
+        raise SystemExit(f"{path} geçerli JSON değil, dokunulmadı: {e}")
+    servers = data.get("mcpServers") if isinstance(data.get("mcpServers"), dict) else {}
+    legacy = [n for n, e in servers.items() if _is_legacy(n, e)]
+
     claude = shutil.which("claude")
     if claude:
-        subprocess.run([claude, "mcp", "remove", "--scope", "user", server], capture_output=True)
-        r = subprocess.run([claude, "mcp", "add", "--scope", "user", "--transport", "http", server, f"{url}/mcp",
+        for n in legacy + [SERVER]:
+            subprocess.run([claude, "mcp", "remove", "--scope", "user", n], capture_output=True)
+        r = subprocess.run([claude, "mcp", "add", "--scope", "user", "--transport", "http", SERVER, url,
                             "--header", f"Authorization: Bearer {token}"], capture_output=True, text=True)
         if r.returncode == 0:
-            return f"{server}: claude mcp add"
-    # no CLI (e.g. only the desktop app is installed): edit the user config directly
-    path = Path.home() / ".claude.json"
-    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    data.setdefault("mcpServers", {})[server] = {
-        "type": "http", "url": f"{url}/mcp", "headers": {"Authorization": f"Bearer {token}"},
-    }
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    return f"{server}: ~/.claude.json"
+            return f"{SERVER}: claude mcp add" + (f" (eski kayıtlar silindi: {', '.join(legacy)})" if legacy else "")
+    # no CLI (e.g. only the desktop app is installed), or it failed: edit the user config directly
+    data.setdefault("mcpServers", {})
+    if not isinstance(data["mcpServers"], dict):
+        data["mcpServers"] = {}
+    for n in legacy:
+        data["mcpServers"].pop(n, None)
+    data["mcpServers"][SERVER] = {"type": "http", "url": url, "headers": {"Authorization": f"Bearer {token}"}}
+    tmp = path.with_name(path.name + ".ikiz-tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+    return f"{SERVER}: {path}" + (f" (eski kayıtlar silindi: {', '.join(legacy)})" if legacy else "")
 
 
 def pair(ip, name):
@@ -38,7 +67,7 @@ def pair(ip, name):
 
     base = f"http://{ip}:7777"
     pid = httpx.post(f"{base}/api/pair", json={"name": name, "port": CFG["port"]}, timeout=10).json()["id"]
-    print(f"Eşleştirme isteği gönderildi. Şimdi {ip} panelinde (http://localhost:7777) 'Onayla'ya bas…")
+    print(f"Eşleştirme isteği gönderildi. Şimdi {ip} panelinde (http://{ip}:7777) 'Onayla'ya bas…")
     for _ in range(300):
         r = httpx.get(f"{base}/api/pair/{pid}", timeout=10).json()
         if r["state"] == "approved":
@@ -52,11 +81,18 @@ def pair(ip, name):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--eslestir", default="", help="Katılınacak PC'nin IP'si; onaylanınca token otomatik gelir")
-    ap.add_argument("--ad", required=True, help="Bu PC'nin adı, ör. PC1")
+    ap.add_argument("--ad", default="", help="Bu PC'nin adı, ör. PC1 (boşsa config.json'daki)")
     ap.add_argument("--token", default="", help="Diğer PC'deki token; boşsa mevcut/yeni token")
     ap.add_argument("--esler", default="", help='Diğer PC\'ler: "PC1=http://ip:7777,PC3=..."')
     ap.add_argument("--mcp-yok", action="store_true", help="Claude MCP kaydını atla")
+    ap.add_argument("--mcp-only", action="store_true", help="Yalnızca MCP kaydını mevcut config.json'dan yenile")
     a = ap.parse_args()
+
+    if a.mcp_only:
+        print(register_mcp(f"http://127.0.0.1:{CFG['port']}/mcp", CFG["token"]))
+        return
+    if not a.ad:
+        ap.error("--ad gerekli (yalnızca --mcp-only ile gerekmez)")
 
     CFG["name"] = a.ad
     if a.token:
@@ -76,11 +112,8 @@ def main():
     print(f"config.json: {CFG['name']}, eşler: {[p['name'] for p in CFG['peers']]}")
 
     if not a.mcp_yok:
-        local = f"http://127.0.0.1:{CFG['port']}"
-        print(register_mcp(CFG["name"], local, CFG["token"]))
-        # peers go through the local agent's relay, which follows their current IP
-        for p in CFG["peers"]:
-            print(register_mcp(p["name"], f"{local}/peer/{p['name']}", CFG["token"]))
+        # one server for every PC: the local agent relays to the others by name (pc argument)
+        print(register_mcp(f"http://127.0.0.1:{CFG['port']}/mcp", CFG["token"]))
 
 
 if __name__ == "__main__":

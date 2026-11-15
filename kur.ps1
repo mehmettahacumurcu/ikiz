@@ -1,9 +1,9 @@
 ﻿# ikiz kurulumu: bağımlılıklar, config, Claude MCP kaydı, güvenlik duvarı, açılışta başlatma.
-#   İlk PC:   powershell -ExecutionPolicy Bypass -File .\kur.ps1 -Ad PC2
+#   İlk PC:   powershell -ExecutionPolicy Bypass -File .\kur.ps1 -Ad PC2   (-Ad boşsa bilgisayar adı kullanılır)
 #   Diğer PC: powershell -ExecutionPolicy Bypass -File .\kur.ps1 -Ad PC1 -Eslestir <ilk PC'nin IP'si>
 # Not: Windows PowerShell 5.1 bu dosyayı ancak UTF-8 BOM ile doğru okur; BOM'u silme.
 param(
-    [Parameter(Mandatory = $true)][string]$Ad,
+    [string]$Ad = $env:COMPUTERNAME,
     [string]$Token = '',
     [string]$Esler = '',
     [string]$Eslestir = '',
@@ -11,7 +11,7 @@ param(
     [switch]$McpYok
 )
 $ErrorActionPreference = 'Stop'
-Set-Location $PSScriptRoot
+Set-Location $PSScriptRoot  # git klonu olması gerekmez; zip ile açılmış klasörde de çalışır
 
 function Assert-Ok($what) {
     if ($LASTEXITCODE -ne 0) { throw "$what başarısız oldu (çıkış kodu $LASTEXITCODE). Yukarıdaki hatayı kontrol et." }
@@ -27,7 +27,7 @@ Write-Host '> Python bağımlılıkları'
 uv sync -p 3.12 --quiet
 Assert-Ok 'uv sync'
 
-Write-Host '> config.json ve Claude MCP kaydı'
+Write-Host "> config.json ve Claude MCP kaydı (PC adı: $Ad)"
 # Windows PowerShell drops empty-string arguments to native programs, so only pass what is set
 $kurArgs = @('--ad', $Ad)
 if ($Esler) { $kurArgs += @('--esler', $Esler) }
@@ -77,7 +77,7 @@ while ((Get-Date) -lt $deadline -and -not (Get-NetTCPConnection -LocalPort 7777 
 }
 if (Get-NetTCPConnection -LocalPort 7777 -State Listen -ErrorAction SilentlyContinue) {
     Start-Process 'http://localhost:7777'
-    Write-Host 'Tamam. Claude oturumlarını yeniden başlatınca ikiz-* araçları görünür.'
+    Write-Host 'Tamam. Claude oturumlarını yeniden başlatınca tek ikiz MCP sunucusu görünür. Her PC''de bir kez: claude auth login'
 } else {
     Write-Host '! ikiz 45 saniyede açılmadı. Hata kaydı:' -ForegroundColor Red
     Get-Content (Join-Path $PSScriptRoot 'logs\agent.log') -Tail 30 -ErrorAction SilentlyContinue

@@ -5,6 +5,7 @@ and push raw 16-bit PCM; the receiver plays it with a small jitter buffer that d
 when it falls behind, so latency stays low instead of growing.
 """
 import json
+import os
 import socket
 import threading
 import time
@@ -111,7 +112,7 @@ def _listen():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        srv.bind(("0.0.0.0", CFG["audio_port"]))
+        srv.bind((os.environ.get("IKIZ_HOST", "0.0.0.0"), CFG["audio_port"]))  # test instances: loopback only
     except OSError as e:
         state["error"] = f"Ses portu açılamadı: {e}"
         return

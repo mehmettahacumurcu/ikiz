@@ -4,18 +4,20 @@ import json
 import os
 import secrets
 import socket
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = Path(os.environ.get("IKIZ_CONFIG", ROOT / "config.json"))
-LOG_DIR = ROOT / "logs"
+LOG_DIR = Path(os.environ.get("IKIZ_LOG_DIR") or ROOT / "logs")  # env override: test instances
 TOOLS_DIR = ROOT / "tools"
 
 DEFAULTS = {
     "name": socket.gethostname(),
     "port": 7777,
     "token": "",
-    # other PCs: [{"name": "PC1", "url": "http://192.168.1.100:7777"}]
+    # other PCs: [{"name": "PC1", "url": "http://192.168.1.100:7777", "host": "DESKTOP-ABC"}]
+    # discovery keeps url current; host (Windows computer name, optional) is the fallback when url goes stale
     "peers": [],
     "shared_dir": str(Path.home() / "ikiz-paylasim"),
     # extra folders offered as shortcuts in the file browser
@@ -32,6 +34,10 @@ DEFAULTS = {
         "rpc_port": 50052,
     },
     "alerts": {"gpu_temp": 83, "disk_free_gb": 15, "ram_pct": 92},
+    # may models (MCP / /api/tool) use this PC? A switch the user flips in the panel, not a security boundary
+    "models_allowed": True,
+    # headless Claude Code: "" = auto-detect the newest CLI / best permission mode
+    "claude": {"path": "", "permission_mode": ""},
 }
 
 
@@ -44,8 +50,16 @@ def _merge(base, user):
     return base
 
 
+_save_lock = threading.Lock()
+
+
 def save(cfg):
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+    """Writes config.json atomically (discovery, the panel and the API may save from different threads)."""
+    with _save_lock:
+        text = json.dumps(cfg, indent=2, ensure_ascii=False)
+        tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, CONFIG_PATH)
 
 
 def load():
@@ -56,7 +70,7 @@ def load():
         cfg["token"] = secrets.token_urlsafe(24)
         save(cfg)
     Path(cfg["shared_dir"]).mkdir(parents=True, exist_ok=True)
-    LOG_DIR.mkdir(exist_ok=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     return cfg
 
 

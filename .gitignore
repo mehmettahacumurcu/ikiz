@@ -4,3 +4,8 @@ tools/
 .venv/
 __pycache__/
 *.pyc
+chat_pcs.json
+chat_pcs.json.tmp
+config.json.tmp
+queue.json
+queue.json.tmp

@@ -86,7 +86,8 @@ def send(src, peer, dest_dir=None):
 
 
 def _push(t, files, peer):
-    headers = {"Authorization": f"Bearer {peer.get('token') or CFG['token']}"}
+    # X-Ikiz-Target: a stale address that now belongs to another PC refuses the upload (409)
+    headers = {"Authorization": f"Bearer {peer.get('token') or CFG['token']}", "X-Ikiz-Target": peer["name"]}
 
     def body(path):
         with open(path, "rb") as f:

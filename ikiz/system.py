@@ -148,7 +148,8 @@ class Sampler:
         vm = psutil.virtual_memory()
         st = dict(self._static)
         st.update({
-            "ts": now, "uptime": now - self._static["boot"],
+            # DHCP can change the address while the agent runs; lan_ip() is a cheap local socket lookup
+            "ts": now, "uptime": now - self._static["boot"], "ip": lan_ip(),
             "cpu_pct": psutil.cpu_percent(None),
             "per_cpu": psutil.cpu_percent(None, percpu=True),
             "ram_used": vm.used, "ram_pct": vm.percent,
