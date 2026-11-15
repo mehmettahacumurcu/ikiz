@@ -62,12 +62,14 @@ function every(ms, fn) {
 }
 
 /* ---------- toasts & notifications ---------- */
-function toast(title, body = "", level = "info", m = null) {
+// opts.sticky: stays until clicked (long errors the user must read)
+function toast(title, body = "", level = "info", m = null, opts = {}) {
   const el = document.createElement("div");
-  el.className = `toast ${level}`;
-  el.innerHTML = `<div class="row">${m ? badge(m) : ""}<b>${esc(title)}</b></div>${body ? `<div class="b">${esc(body)}</div>` : ""}`;
+  el.className = `toast ${level}${opts.sticky ? " sticky" : ""}`;
+  el.innerHTML = `<div class="row">${m ? badge(m) : ""}<b>${esc(title)}</b>${opts.sticky ? `<span class="x" title="Kapat">✕</span>` : ""}</div>${body ? `<div class="b">${esc(body)}</div>` : ""}`;
   $("#toasts").append(el);
-  setTimeout(() => el.remove(), level === "error" ? 9000 : 5000);
+  if (opts.sticky) el.onclick = () => el.remove();
+  else setTimeout(() => el.remove(), level === "error" ? 9000 : 5000);
 }
 const canNotify = () => "Notification" in window && window.isSecureContext;
 function desktopNotify(title, body) {

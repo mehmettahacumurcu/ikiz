@@ -231,7 +231,11 @@ Bu adım Claude'a ikiz MCP'si üzerinden yaptırılacaksa `-Bekci` eklenmeli.
 - [ ] LLM → Modeller: "📁 llm-sohbet" düğmesiyle bir proje klasörü seç ve uyarıyı oku. Model başlayınca uygulama o
       klasörde açılıyor; modelden bir dosya okumasını ve yazmasını iste.
 - [ ] LLM → Sohbet → "Sohbet uygulamalarındaki oturumlar": oturumun klasörü görünüyor. "Devam et" aynı uygulamayı aynı
-      klasörde açıyor; model çalışmıyorsa onu başlatmayı teklif ediyor.
+      klasörde açıyor; model çalışmıyorsa onu başlatmayı teklif ediyor. Goose oturumu (pencereyi kapatıp) "Devam et" ile
+      açılıyor ve geçmişi yüklü geliyor.
+- [ ] Bir uygulama açılır açılmaz kapanırsa (ör. silinmiş bir oturum) panelde kırmızı "… açılamadı" kutusu çıkıyor:
+      çıkış kodu ve uygulamanın son satırları. Kutu tıklanınca kapanıyor; uygulama penceresi de hatayla açık kalıyor
+      ve bir tuşa basınca kapanıyor.
 - [ ] Model çalışırken LLM görünümünün üstünde canlı kart görünüyor: durum, üretim ve prompt t/s, token, context,
       son 3 dakikanın grafiği. PC1+PC2'de iki GPU da kartta. Genel bakışta PC kartında tek satır özet.
 - [ ] LLM → İstekler: "istekleri kaydet"i aç, bir sohbet uygulamasından yaz. İstek listede görünüyor; ayrıntıda

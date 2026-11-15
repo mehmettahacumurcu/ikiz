@@ -637,6 +637,11 @@ async function llmContinueSession(s) {
 
 // A harness opened by a background agent may stay behind other windows: say on which PC and under which title.
 function llmHarnessToast(r, detail) {
+  if (r.ok === false) {  // the harness quit right after starting (e.g. a session it cannot resume): show its own error
+    const tail = (r.tail || []).slice(-12).join("\n");
+    return toast(`${r.harness} açılamadı`, `${r.pc} PC'sinde ${r.error}. Pencere hata mesajıyla açık duruyor.${tail ? `\n\n${tail}` : ""}`,
+      "error", mach(r.pc), { sticky: true });
+  }
   const win = r.window ? `'${r.window}' penceresi` : "yeni pencere";
   if (r.front) return toast(`${r.harness} açıldı`, `${r.pc} PC'sinde ${win} öne getirildi · ${detail}`, "success", mach(r.pc));
   toast(`${r.harness} açıldı — görev çubuğuna bak`, `${r.pc} PC'sinde ${win} açıldı ama öne gelemedi; görev çubuğunda yanıp sönüyor · ${detail}`, "warn", mach(r.pc));

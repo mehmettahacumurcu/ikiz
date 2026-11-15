@@ -33,6 +33,9 @@ from .system import NO_WINDOW
 NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 MCP_LOCAL = Path(__file__).with_name("mcp_local.py")
 LAUNCH_LOG = LOG_DIR / "harness-launches.json"
+RUN_PY = Path(__file__).with_name("harness_run.py")
+RUN_DIR = LOG_DIR / "harness-runs"  # harness_run.py's end reports
+WATCH_SECS = 7.0  # how long a launch watches for a harness that quits right away (failed resume, bad config)
 RECENT_DIRS = 8
 
 HARNESSES = [
@@ -207,11 +210,31 @@ def _opencode(m, base, ctx, session):
     return args, {"OPENCODE_CONFIG": str(path)}
 
 
+def _goose_session_exts(session):
+    """Names of the extensions a Goose session keeps (sessions.extension_data); None when they cannot be read."""
+    db = toolbox.home_dir("goose") / "data" / "sessions" / "sessions.db"
+    try:
+        rows = _db_rows(db, "SELECT extension_data FROM sessions WHERE id = ?", (session,))
+        data = json.loads(rows[0][0] or "{}") if rows else {}
+    except (sqlite3.Error, OSError, ValueError, IndexError):
+        return None
+    exts = (data.get("enabled_extensions.v0") or {}).get("extensions") if isinstance(data, dict) else None
+    return {e.get("name") for e in exts if isinstance(e, dict)} if isinstance(exts, list) else None
+
+
 def _goose(m, base, ctx, session):
     ext = " ".join(f"{k}={v}" for k, v in _mcp_env().items() if k != "PYTHONIOENCODING")
-    # ikiz's Goose home has no config.yaml, so the file/shell tools (the "developer" builtin) are added here
-    args = ["session", "--provider", "openai", "--model", m["id"], "--with-builtin", "developer",
-            "--with-extension", f'ikiz-claude:{ext} "{_python()}" "{MCP_LOCAL}"']
+    # ikiz's Goose home has no config.yaml, so the file/shell tools (the "developer" builtin) are added here. A resumed
+    # session brings back the extensions it was saved with, and Goose refuses to start when one is given again
+    # ("extension name 'ikiz-claude' is already in use"): add only what the session does not have.
+    have = _goose_session_exts(session) if session else set()
+    if have is None:  # unreadable store: a builtin given twice is harmless, a named extension is not
+        have = {"ikiz-claude"}
+    args = ["session", "--provider", "openai", "--model", m["id"]]
+    if "developer" not in have:
+        args += ["--with-builtin", "developer"]
+    if "ikiz-claude" not in have:
+        args += ["--with-extension", f'ikiz-claude:{ext} "{_python()}" "{MCP_LOCAL}"']
     if session:
         args += ["--resume", "--session-id", session]
     return args, {"OPENAI_HOST": base, "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": llm.api_key(),
@@ -282,19 +305,58 @@ def launch(hid, model_pc, port, model_id, ctx=None, session=None, folder=None, p
     full_env = {**os.environ, **_env(hid), **env}
     for k in ("IKIZ_CONFIG", "IKIZ_LOG_DIR", "IKIZ_LLM_CHATS"):  # a test agent's paths must not leak into the app
         full_env.pop(k, None)
+    # the harness runs under harness_run.py, which reports a failed start (exit code + last screen lines) to `status`
+    # and keeps the window open with the error; `python -I`: the cwd is the user's folder, nothing is imported from it
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    status = RUN_DIR / f"{hid}-{int(time.time() * 1000)}.json"
+    wrap = [_python(), "-I", str(RUN_PY), str(status), h["name"], "--"]
     before = winfront.top_windows()
-    proc = subprocess.Popen(exe + args, cwd=cwd, env=full_env, creationflags=NEW_CONSOLE)
+    t0 = time.time()
+    proc = subprocess.Popen(wrap + exe + args, cwd=cwd, env=full_env, creationflags=NEW_CONSOLE)
     CFG["llm"]["harness"] = hid
     _remember_dir(cwd)
     _log_launch({"h": hid, "dir": str(cwd), "model": model_id, "profile": profile, "model_pc": model_pc, "ctx": ctx,
                  "sid": session, "t": time.time()})
-    _forget_sessions()
     # the agent runs in the background, so Windows may leave the new window behind the browser: find it (with
     # Windows Terminal as the default terminal it is WT's window, not our child's) and bring it forward
     win = winfront.front_after_launch(before)
-    return {"ok": True, "pid": proc.pid, "harness": h["name"], "pc": CFG["name"], "model": m["name"], "endpoint": base,
-            "window": win["title"], "front": win["front"], "front_how": win["how"], "dir": str(cwd),
-            "git": _is_git(cwd)}
+    done = _watch(status, proc, t0)
+    _forget_sessions()
+    _prune_runs()
+    out = {"ok": True, "pid": proc.pid, "harness": h["name"], "pc": CFG["name"], "model": m["name"], "endpoint": base,
+           "window": win["title"], "front": win["front"], "front_how": win["how"], "dir": str(cwd),
+           "git": _is_git(cwd)}
+    if done:
+        code = done.get("exit")
+        out.update(ok=False, exit=code, secs=done.get("secs"), tail=done.get("tail") or [],
+                   error=f"{h['name']} {done.get('secs', 0):g} sn içinde kapandı "
+                         f"({'çıkış kodu ' + str(code) if code is not None else 'başlatılamadı'})")
+    return out
+
+
+def _watch(status, proc, t0, secs=WATCH_SECS):
+    """Waits until `secs` after the start: the harness' end report if it quit by then, else None (still running)."""
+    while True:
+        try:
+            data = json.loads(status.read_text(encoding="utf-8"))
+            if "exit" in data:
+                return data
+        except (OSError, ValueError):
+            if proc.poll() is not None:  # the wrapper itself died (no python?) before writing anything
+                return {"exit": proc.returncode, "secs": round(time.time() - t0, 1),
+                        "tail": ["harness_run.py çalışmadı"]}
+        if time.time() - t0 >= secs:
+            return None
+        time.sleep(0.25)
+
+
+def _prune_runs(keep=40):
+    try:
+        old = sorted(RUN_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime)[:-keep]
+        for p in old:
+            p.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 # ---- sessions --------------------------------------------------------------
