@@ -1,0 +1,54 @@
+{
+  "_doc": [
+    "Pinned, portable tools ikiz installs into <ikiz>\\tools\\<id> (TOOLS_DIR, git-ignored). Used by toolbox.py.",
+    "Install order: a copy already on this PC (local, same version) -> another ikiz PC on the LAN (same version) ->",
+    "the official download (zip: url + size + sha256 from the release page; npm: registry; pypi: via uv).",
+    "check = file that must exist inside tools\\<id> when installed. version_re = matched against `<check> --version`",
+    "output to accept a local copy. needs = tools installed first. Binaries never go into git; only this manifest.",
+    "Sizes/hashes checked 2026-11-15 against the GitHub releases API, nodejs.org SHASUMS256, npm and PyPI."
+  ],
+  "tools": {
+    "llama": {
+      "name": "llama.cpp (CUDA)", "kind": "engine", "version": "b12032", "check": "llama-server.exe",
+      "version_re": "build 12032", "local": ["{drive}\\llm\\llama"],
+      "zip": [
+        {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12032/llama-b12032-bin-win-cuda-13.4-x64.zip",
+         "size": 165164493, "sha256": "4b2d4c4678192fbadc443e2c406fef06356d1b064ae9ab79b9f67e4329903511"},
+        {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12032/cudart-llama-bin-win-cuda-13.4-x64.zip",
+         "size": 423535356, "sha256": "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668"}
+      ],
+      "note": "NVIDIA sürücüsü R580 ya da yenisi gerekir (PC1 621, PC2 610). RPC için tüm PC'lerde aynı sürüm."
+    },
+    "opencode": {
+      "name": "opencode", "kind": "harness", "version": "1.19.5", "check": "opencode.exe", "version_re": "^1\\.19\\.5",
+      "local": ["{drive}\\llm\\apps\\opencode-cli"],
+      "zip": [{"url": "https://github.com/anomalyco/opencode/releases/download/v1.19.5/opencode-windows-x64.zip",
+               "size": 81738227, "sha256": "09a6e693157f0887e504f2cf4357a8cbddc5ead5d0dffb9a269dcc47c48640f5"}]
+    },
+    "goose": {
+      "name": "Goose", "kind": "harness", "version": "1.57.0", "check": "goose.exe", "version_re": "1\\.57\\.0",
+      "local": ["{drive}\\llm\\apps\\goose-cli\\goose-package"],
+      "zip": [{"url": "https://github.com/aaif-goose/goose/releases/download/v1.57.0/goose-x86_64-pc-windows-msvc.zip",
+               "size": 53045496, "sha256": "1ab2117ceec37f95be4d3ad0cdb921d3e97fd8b0fa244046631ecf4b7619d502"}]
+    },
+    "node": {
+      "name": "Node.js", "kind": "runtime", "version": "v26.13.1", "check": "node.exe", "version_re": "v26\\.13\\.1",
+      "zip": [{"url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip",
+               "size": 41166246, "sha256": "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7"}]
+    },
+    "pi": {
+      "name": "pi", "kind": "harness", "version": "1.5.2", "needs": ["node"],
+      "check": "node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js",
+      "npm": "@earendil-works/pi-coding-agent@1.5.2"
+    },
+    "uv": {
+      "name": "uv", "kind": "runtime", "version": "0.13.8", "check": "uv.exe", "version_re": "0\\.13\\.8",
+      "zip": [{"url": "https://github.com/astral-sh/uv/releases/download/0.13.8/uv-x86_64-pc-windows-msvc.zip",
+               "size": 15529884, "sha256": "529e78a9cec6cd7e3e014f7ecd8bda0c113969d4ed0f2efeedb85c30943325b8"}]
+    },
+    "hermes": {
+      "name": "Hermes Agent", "kind": "harness", "version": "0.19.0+mcp", "needs": ["uv"],
+      "check": "venv\\Scripts\\hermes.exe", "pypi": "hermes-agent[mcp,cli]==0.19.0", "python": "3.12"
+    }
+  }
+}

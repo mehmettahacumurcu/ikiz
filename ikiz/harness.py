@@ -1,0 +1,326 @@
+"""Chat harnesses for local models: after a model is started in the panel, an outside chat/agent app opens in a new
+window on this PC, already pointed at that model's llama-server.
+
+Supported: opencode, Goose, pi and Hermes Agent. All of them run from <ikiz>\\tools\\<id> (installed by toolbox.py,
+version-pinned) and keep their settings and sessions in tools\\<id>\\home through environment variables, so the
+user's own installs and profiles are never touched (opencode: XDG_*, Goose: GOOSE_PATH_ROOT,
+pi: PI_CODING_AGENT_DIR, Hermes: HERMES_HOME). Each harness also gets a stdio MCP server (mcp_local.py) with an
+ask_claude tool, so the local model can consult Claude through this agent. Sessions can be listed, reopened and
+deleted from the panel.
+"""
+import calendar
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import llm, toolbox
+from .config import CFG, CONFIG_PATH
+from .system import NO_WINDOW
+
+NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+MCP_LOCAL = Path(__file__).with_name("mcp_local.py")
+
+HARNESSES = [
+    {"id": "opencode", "name": "opencode", "about": "Terminalde ajan/sohbet arayüzü. Düşünmeyi ayrı gösterir, MCP "
+     "destekler, oturumları saklar. Kod işleri için de güçlü.", "home": "https://opencode.ai"},
+    {"id": "goose", "name": "Goose", "about": "Block'un açık kaynak ajanı (terminal). MCP eklentileri temel "
+     "tasarımında; oturumları saklar.", "home": "https://block.github.io/goose"},
+    {"id": "pi", "name": "pi", "about": "Minimal, hızlı terminal ajanı (pi.dev). Düşünme seviyeleri, MCP, JSONL "
+     "oturumlar; kabuk araçları için Git Bash kullanır.", "home": "https://pi.dev"},
+    {"id": "hermes", "name": "Hermes Agent", "about": "Nous Research'ün genel asistanı: hafıza, beceriler, MCP. "
+     "Native Windows desteği yeni; uzun context (64k+) ister.", "home": "https://hermes-agent.nousresearch.com"},
+]
+IDS = [h["id"] for h in HARNESSES]
+
+
+def _h(hid):
+    h = next((x for x in HARNESSES if x["id"] == hid), None)
+    if not h:
+        raise LookupError(f"Bilinmeyen sohbet uygulaması: {hid}")
+    return h
+
+
+def _exe(hid):
+    if hid == "pi":
+        node, cli = toolbox.path_of("node"), toolbox.path_of("pi")
+        return [str(node), str(cli)] if node and cli else None
+    p = toolbox.path_of(hid)
+    return [str(p)] if p else None
+
+
+def available():
+    st = toolbox.status()["tools"]
+    out = []
+    for h in HARNESSES:
+        t = st[h["id"]]
+        need = [d for d in t["needs"] if not st[d]["ok"]]
+        out.append({**h, "installed": bool(_exe(h["id"])), "version": t["version"], "job": t["job"],
+                    "missing": need, "size": t["size"]})
+    return {"pc": CFG["name"], "harnesses": out, "default": CFG["llm"].get("harness") or "opencode"}
+
+
+def set_default(hid):
+    from .config import save
+    _h(hid) if hid != "panel" else None
+    CFG["llm"]["harness"] = hid
+    save(CFG)
+    return {"default": hid}
+
+
+def _python():
+    exe = Path(sys.executable)
+    con = exe.with_name("python.exe")  # pythonw has no stdio: the MCP server needs a console python
+    return str(con if con.is_file() else exe)
+
+
+def _mcp_env():
+    # the token stays in config.json: mcp_local.py reads it from there (it must not show up on command lines)
+    return {"IKIZ_CONFIG_FILE": str(CONFIG_PATH), "IKIZ_CLAUDE_MODEL": CFG["llm"].get("claude_model") or "sonnet",
+            "PYTHONIOENCODING": "utf-8"}
+
+
+def _base_url(model_pc, port):
+    from .llm_chat import server_url
+    return server_url(model_pc, port)
+
+
+def work_dir():
+    d = Path(CFG["llm"].get("harness_dir") or Path.home() / "llm-sohbet")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _env(hid):
+    """Environment that keeps a harness' settings and sessions inside tools\\<id>\\home."""
+    home = toolbox.home_dir(hid)
+    if hid == "opencode":
+        return {f"XDG_{k}_HOME": str(home / k.lower()) for k in ("CONFIG", "DATA", "STATE", "CACHE")}
+    if hid == "goose":
+        return {"GOOSE_PATH_ROOT": str(home), "GOOSE_TELEMETRY_ENABLED": "false"}
+    if hid == "pi":
+        return {"PI_CODING_AGENT_DIR": str(home), "PI_SKIP_VERSION_CHECK": "1"}
+    if hid == "hermes":
+        return {"HERMES_HOME": str(home)}
+    return {}
+
+
+def _model_cfg(m, ctx):
+    think = (m.get("thinking") or {}).get("type", "none") != "none"
+    return think, min(32768, max(4096, ctx // 2))
+
+
+def _opencode(m, base, ctx, session):
+    home = toolbox.home_dir("opencode")
+    think, out = _model_cfg(m, ctx)
+    cfg = {
+        "$schema": "https://opencode.ai/config.json",
+        "provider": {"ikiz": {"npm": "@ai-sdk/openai-compatible", "name": "ikiz (yerel model)",
+                              "options": {"baseURL": f"{base}/v1", "apiKey": "yerel"},
+                              "models": {m["id"]: {"name": m["name"], "tool_call": True, "reasoning": think,
+                                                   "limit": {"context": ctx, "output": out}}}}},
+        "model": f"ikiz/{m['id']}", "small_model": f"ikiz/{m['id']}",
+        "mcp": {"ikiz-claude": {"type": "local", "command": [_python(), str(MCP_LOCAL)], "enabled": True,
+                                "environment": _mcp_env()}},
+        "share": "disabled", "autoupdate": False,
+    }
+    path = home / "config" / "opencode" / "opencode.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    args = ["-m", f"ikiz/{m['id']}"] + (["-s", session] if session else [])
+    return args, {"OPENCODE_CONFIG": str(path)}
+
+
+def _goose(m, base, ctx, session):
+    ext = " ".join(f"{k}={v}" for k, v in _mcp_env().items() if k != "PYTHONIOENCODING")
+    args = ["session", "--provider", "openai", "--model", m["id"],
+            "--with-extension", f'ikiz-claude:{ext} "{_python()}" "{MCP_LOCAL}"']
+    if session:
+        args += ["--resume", "--session-id", session]
+    return args, {"OPENAI_HOST": base, "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": "yerel",
+                  "GOOSE_PROVIDER": "openai", "GOOSE_MODEL": m["id"], "GOOSE_CONTEXT_LIMIT": str(ctx)}
+
+
+def _pi(m, base, ctx, session):
+    home = toolbox.home_dir("pi")
+    think, out = _model_cfg(m, ctx)
+    models = {"providers": {"ikiz": {
+        "baseUrl": f"{base}/v1", "api": "openai-completions", "apiKey": "yerel",
+        # the thinking level is set when ikiz starts the server; pi must not send its own reasoning fields
+        "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": False},
+        "models": [{"id": m["id"], "name": m["name"], "reasoning": think, "input": ["text"],
+                    "contextWindow": ctx, "maxTokens": out}]}}}
+    (home / "models.json").write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding="utf-8")
+    mcp = {"mcpServers": {"ikiz-claude": {"command": _python(), "args": [str(MCP_LOCAL)], "env": _mcp_env(),
+                                          "description": "Claude'a danışma (ask_claude)"}}}
+    (home / "mcp.json").write_text(json.dumps(mcp, ensure_ascii=False, indent=2), encoding="utf-8")
+    args = ["--provider", "ikiz", "--model", m["id"]] + (["--session", session] if session else [])
+    return args, {}
+
+
+def _yaml_str(s):
+    return json.dumps(str(s), ensure_ascii=False)  # a JSON string is valid YAML
+
+
+def _hermes(m, base, ctx, session):
+    home = toolbox.home_dir("hermes")
+    env = "\n".join(f"      {k}: {_yaml_str(v)}" for k, v in _mcp_env().items())
+    text = (
+        "# written by ikiz each time it opens Hermes for a local model\n"
+        "model:\n"
+        f"  default: {_yaml_str(m['id'])}\n"
+        "  provider: custom\n"
+        f"  base_url: {_yaml_str(base + '/v1')}\n"
+        "  api_key: no-key-required\n"
+        f"  context_length: {ctx}\n"
+        "mcp_servers:\n"
+        "  ikiz-claude:\n"
+        f"    command: {_yaml_str(_python())}\n"
+        f"    args: [{_yaml_str(MCP_LOCAL)}]\n"
+        "    env:\n" + env + "\n"
+    )
+    (home / "config.yaml").write_text(text, encoding="utf-8")
+    return ["chat"] + (["--resume", session] if session else []), {"PYTHONIOENCODING": "utf-8"}
+
+
+BUILDERS = {"opencode": _opencode, "goose": _goose, "pi": _pi, "hermes": _hermes}
+
+
+def launch(hid, model_pc, port, model_id, ctx=None, session=None):
+    """Opens harness `hid` in a new console window on this PC, talking to model_id on model_pc's llama-server."""
+    h = _h(hid)
+    exe = _exe(hid)
+    if not exe:
+        raise FileNotFoundError(f"{h['name']} bu PC'de ({CFG['name']}) kurulu değil: önce 'Kur'a bas")
+    m = llm.find_model(model_id)
+    base = _base_url(model_pc, port)
+    ctx = int(ctx or 32768)
+    if hid == "hermes" and ctx < 65536:
+        pass  # Hermes warns below 64k but works; the panel shows the note
+    args, env = BUILDERS[hid](m, base, ctx, session)
+    full_env = {**os.environ, **_env(hid), **env}
+    for k in ("IKIZ_CONFIG", "IKIZ_LOG_DIR", "IKIZ_LLM_CHATS"):  # a test agent's paths must not leak into the app
+        full_env.pop(k, None)
+    proc = subprocess.Popen(exe + args, cwd=work_dir(), env=full_env, creationflags=NEW_CONSOLE)
+    CFG["llm"]["harness"] = hid
+    return {"ok": True, "pid": proc.pid, "harness": h["name"], "pc": CFG["name"], "model": m["name"], "endpoint": base}
+
+
+# ---- sessions --------------------------------------------------------------
+
+def _run(hid, args, timeout=30):
+    exe = _exe(hid)
+    env = {**os.environ, **_env(hid), "PYTHONIOENCODING": "utf-8"}
+    r = subprocess.run(exe + args, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env,
+                       creationflags=NO_WINDOW, cwd=work_dir())
+    return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+
+def _json_in(text):
+    m = re.search(r"(\[.*\]|\{.*\})", text, re.S)
+    return json.loads(m.group(1)) if m else []
+
+
+def _utc(ts):
+    try:
+        return calendar.timegm(time.strptime(str(ts)[:19], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return 0
+
+
+def _pi_sessions():
+    out = []
+    for f in (toolbox.home_dir("pi") / "sessions").rglob("*.jsonl"):
+        title, sid = None, f.stem.split("_", 1)[-1]
+        try:
+            with open(f, encoding="utf-8") as fh:
+                for i, line in enumerate(fh):
+                    if i > 200:
+                        break
+                    e = json.loads(line)
+                    if e.get("type") == "session":
+                        sid = e.get("id") or sid
+                    msg = e.get("message") or {}
+                    if not title and msg.get("role") == "user":
+                        c = msg.get("content")
+                        title = c if isinstance(c, str) else " ".join(
+                            x.get("text", "") for x in c or [] if isinstance(x, dict))
+        except (OSError, ValueError):
+            continue
+        out.append({"harness": "pi", "id": sid, "title": (title or f.stem)[:80], "updated": f.stat().st_mtime,
+                    "dir": str(work_dir()), "file": str(f)})
+    return out
+
+
+def sessions(limit=40):
+    """Sessions of the harnesses ikiz runs (their homes are ikiz's own), newest first."""
+    out = []
+    for hid in IDS:
+        if not _exe(hid):
+            continue
+        try:
+            if hid == "opencode":
+                _, so, _ = _run(hid, ["session", "list", "--format", "json", "-n", str(limit)])
+                out += [{"harness": hid, "id": s["id"], "title": s.get("title") or s["id"],
+                         "updated": (s.get("updated") or 0) / 1000, "dir": s.get("directory")} for s in _json_in(so)]
+            elif hid == "goose":
+                _, so, _ = _run(hid, ["session", "list", "--format", "json", "--limit", str(limit)])
+                out += [{"harness": hid, "id": s.get("id"), "title": s.get("name") or s.get("id"),
+                         "updated": _utc(s.get("updated_at") or s.get("created_at")), "dir": s.get("working_dir")}
+                        for s in _json_in(so)]
+            elif hid == "pi":
+                out += _pi_sessions()
+            elif hid == "hermes":
+                # a text table: Preview | Workspace | Last Active | Src | ID (the ID starts with the local start time)
+                _, so, _ = _run(hid, ["sessions", "list", "--limit", str(limit)])
+                for line in so.splitlines():
+                    m = re.search(r"(\d{8}_\d{6}_\w+)\s*$", line)
+                    if not m:
+                        continue
+                    try:
+                        ts = time.mktime(time.strptime(m.group(1)[:15], "%Y%m%d_%H%M%S"))
+                    except ValueError:
+                        ts = 0
+                    out.append({"harness": hid, "id": m.group(1), "title": line[:38].strip() or m.group(1),
+                                "updated": ts, "dir": str(work_dir())})
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            continue
+    out = [s for s in out if s.get("id")]
+    return sorted(out, key=lambda s: s["updated"] or 0, reverse=True)[:limit * 2]
+
+
+def delete_session(hid, sid):
+    if not re.fullmatch(r"[\w.-]{3,120}", sid or ""):
+        raise ValueError("Geçersiz oturum kimliği")
+    _h(hid)
+    if not _exe(hid):
+        raise FileNotFoundError(f"{hid} bu PC'de kurulu değil")
+    found = next((s for s in sessions(500) if s["harness"] == hid and s["id"] == sid), None)
+    if not found:
+        raise LookupError("Oturum bulunamadı")
+    if hid == "pi":
+        Path(found["file"]).unlink()
+        return {"ok": True}
+    if hid == "goose":
+        # goose asks for a confirmation and needs a real console for it: open one, the user presses Enter there
+        subprocess.Popen(_exe(hid) + ["session", "remove", "--session-id", sid], cwd=work_dir(),
+                         env={**os.environ, **_env(hid)}, creationflags=NEW_CONSOLE)
+        return {"ok": True, "confirm_in_window": True}
+    args = ["session", "delete", sid] if hid == "opencode" else ["sessions", "delete", "--yes", sid]
+    code, so, se = _run(hid, args)
+    if code != 0:
+        raise RuntimeError(f"{hid} oturumu silinemedi: {(se or so).strip()[-300:]}")
+    return {"ok": True}
+
+
+def which_bash():
+    """pi's shell tool wants Git Bash on Windows."""
+    for p in (Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe",
+              Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Git" / "bin" / "bash.exe"):
+        if p.is_file():
+            return str(p)
+    return shutil.which("bash")

@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, api_claude, api_setup, api_tools, audio, claude, deskflow, discovery, files, llm, runs
+from . import api_llm
 from . import restart as restarter
 from .api_audio import router as audio_router
 from .config import CFG, peer_by_name
@@ -53,6 +54,7 @@ app.include_router(api_claude.router)
 app.include_router(api_tools.router)
 app.include_router(api_setup.router)
 app.include_router(audio_router)
+app.include_router(api_llm.router)
 
 
 @app.middleware("http")
@@ -274,51 +276,7 @@ async def audio_stop():
 
 # ---- llm ------------------------------------------------------------------
 
-@app.get("/api/llm")
-async def llm_status():
-    return await asyncio.to_thread(llm.status)
-
-
-@app.get("/api/llm/models")
-async def llm_models():
-    return await asyncio.to_thread(llm.models)
-
-
-@app.post("/api/llm/install")
-async def llm_install():
-    llm.install()
-    return llm.install_state
-
-
-@app.post("/api/llm/rpc/{action}")
-async def llm_rpc(action: str):
-    llm.start_rpc() if action == "start" else llm.stop("rpc")
-    await asyncio.sleep(0.3)
-    return await asyncio.to_thread(llm.status)
-
-
-@app.post("/api/llm/server/start")
-async def llm_server_start(body: dict):
-    hosts = []
-    for name in body.get("rpc_peers", []):
-        p = peer_by_name(name)
-        hosts.append(f"{p['url'].split('//')[1].split(':')[0]}:{CFG['llm']['rpc_port']}")
-    llm.start_server(body.get("model"), body.get("ctx"), body.get("ngl"), hosts)
-    return await asyncio.to_thread(llm.status)
-
-
-@app.post("/api/llm/server/stop")
-async def llm_server_stop():
-    llm.stop("server")
-    return await asyncio.to_thread(llm.status)
-
-
-@app.post("/api/llm/chat")
-async def llm_chat(body: dict):
-    started = time.time()
-    r = await llm.chat(body["messages"], body.get("max_tokens", 512))
-    r["seconds"] = round(time.time() - started, 2)
-    return r
+# all /api/llm* routes live in api_llm.py
 
 
 # ---- pairing --------------------------------------------------------------

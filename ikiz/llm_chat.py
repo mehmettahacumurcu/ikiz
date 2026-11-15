@@ -1,0 +1,533 @@
+"""Chats with local models: stored conversations and the streaming call to a llama-server.
+
+A conversation is one JSON file in llm-chats/ on the PC whose agent served it:
+  {id, title, created, updated, settings, messages: [...]}
+A message: {id, role: user|assistant|system, author, content, reasoning?, model?, pc?, ts, stats?, stopped?}
+`author` says who wrote it ("user", "local" = a local model, later also "claude"), so a conversation can hold
+turns from several speakers; `role` is what the local model sees.
+
+complete() is the model-calling layer (any llama-server on the LAN, OpenAI-style streaming); send() wraps it with
+the history. Both yield small event dicts: {"t": "r"|"c", "d": text} for reasoning/content deltas, then "done".
+"""
+import asyncio
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from pathlib import Path
+
+import httpx
+
+from . import llm
+from .config import CFG, ROOT, peer_by_name
+
+CHAT_DIR = Path(os.environ.get("IKIZ_LLM_CHATS") or ROOT / "llm-chats")
+_lock = threading.Lock()
+
+# thinking level -> token budget for the reasoning block (None = unlimited)
+BUDGETS = {"low": 1024, "medium": 4096, "high": None}
+
+
+def _path(cid):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,40}", cid or ""):
+        raise ValueError("Geçersiz sohbet kimliği")
+    return CHAT_DIR / f"{cid}.json"
+
+
+def _write(conv):
+    CHAT_DIR.mkdir(parents=True, exist_ok=True)
+    with _lock:
+        p = _path(conv["id"])
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(conv, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+
+
+def get(cid):
+    p = _path(cid)
+    if not p.exists():
+        raise FileNotFoundError("Sohbet bulunamadı")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def summary(c):
+    last = next((m for m in reversed(c["messages"]) if m.get("model")), {})
+    return {"id": c["id"], "title": c["title"], "created": c["created"], "updated": c["updated"],
+            "n": len(c["messages"]), "model": last.get("model_name") or last.get("model"), "pc": CFG["name"]}
+
+
+def list_chats():
+    if not CHAT_DIR.is_dir():
+        return []
+    out = []
+    for p in CHAT_DIR.glob("*.json"):
+        try:
+            out.append(summary(json.loads(p.read_text(encoding="utf-8"))))
+        except (OSError, ValueError, KeyError):
+            continue
+    return sorted(out, key=lambda c: c["updated"], reverse=True)
+
+
+def create(title="", settings=None):
+    now = time.time()
+    conv = {"id": secrets.token_urlsafe(9).replace("-", "x").replace("_", "y"), "title": title or "Yeni sohbet",
+            "created": now, "updated": now, "settings": settings or {}, "messages": []}
+    _write(conv)
+    return conv
+
+
+def update(cid, title=None, settings=None):
+    c = get(cid)
+    if title is not None:
+        c["title"] = str(title)[:120] or c["title"]
+    if settings is not None:
+        c["settings"] = {**c.get("settings", {}), **settings}
+    c["updated"] = time.time()
+    _write(c)
+    return summary(c)
+
+
+def delete(cid):
+    _path(cid).unlink(missing_ok=True)
+    return {"ok": True}
+
+
+def truncate(cid, msg_id):
+    """Drops msg_id and everything after it (edit / regenerate)."""
+    c = get(cid)
+    idx = next((i for i, m in enumerate(c["messages"]) if m["id"] == msg_id), None)
+    if idx is None:
+        raise LookupError("Mesaj bulunamadı")
+    c["messages"] = c["messages"][:idx]
+    c["updated"] = time.time()
+    _write(c)
+    return c
+
+
+# ---- calling a model ------------------------------------------------------
+
+def server_url(pc, port=None):
+    port = port or CFG["llm"]["server_port"]
+    if not pc or pc.lower() == CFG["name"].lower():
+        return f"http://127.0.0.1:{port}"
+    host = peer_by_name(pc)["url"].split("//", 1)[1].rsplit(":", 1)[0]
+    return f"http://{host}:{port}"
+
+
+def _thinking_params(model, level, budget):
+    """-> (request fields, reasoning token budget or None, text appended to the last user message)"""
+    th = (model or {}).get("thinking") or {"type": "auto"}
+    kind = th.get("type", "auto")
+    if level in (None, "", "default") or kind in ("none",):
+        return {}, None, ""
+    if budget is None and level in BUDGETS:
+        budget = BUDGETS[level]
+    if kind == "toggle":  # Qwen3.x hybrid: chat_template_kwargs.enable_thinking
+        if level == "off":
+            return {"chat_template_kwargs": {th.get("kwarg", "enable_thinking"): False}}, None, ""
+        return {"chat_template_kwargs": {th.get("kwarg", "enable_thinking"): True}}, budget, ""
+    if kind == "effort":  # reasoning_effort in the template: gpt-oss low/medium/high, Qwen3.8 none/low/medium/xhigh
+        eff = (th.get("map") or {"off": "low"}).get(level, level)
+        return {"chat_template_kwargs": {th.get("kwarg", "reasoning_effort"): eff}, "reasoning_effort": eff}, None, ""
+    if kind == "soft":  # /think and /no_think switches in the prompt
+        return {}, (budget if level != "off" else None), (" /no_think" if level == "off" else " /think")
+    # "always" / "auto": cannot be switched off in the template; end the reasoning block early instead
+    return {}, (0 if level == "off" else budget), ""
+
+
+async def complete(messages, pc=None, port=None, model=None, settings=None, tools=None):
+    """Streams one answer from the llama-server on `pc`. messages: OpenAI-style [{role, content, ...}].
+    tools: OpenAI function tools; a call the model makes comes back as {"t": "tool_calls", "calls": [...]}."""
+    settings = settings or {}
+    url = server_url(pc, port)
+    extra, budget, suffix = _thinking_params(model, settings.get("thinking"), settings.get("budget"))
+    msgs = [dict(m) for m in messages]
+    if suffix and msgs and msgs[-1]["role"] == "user":
+        msgs[-1]["content"] += suffix
+    body = {"messages": msgs, "stream": True, "stream_options": {"include_usage": True}, **extra}
+    if tools:
+        body["tools"] = tools
+    level = settings.get("thinking") or ((model or {}).get("thinking") or {}).get("default")
+    thinking_on = ((model or {}).get("thinking") or {}).get("type", "none") != "none" and level not in (None, "", "off")
+    base = (model or {}).get("sampling_think" if thinking_on else "sampling") or (model or {}).get("sampling") or {}
+    samp = {**base, **(settings.get("sampling") or {})}
+    for k in ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "repeat_penalty"):
+        if samp.get(k) is not None:
+            body[k] = samp[k]
+    if settings.get("max_tokens"):
+        body["max_tokens"] = int(settings["max_tokens"])
+    if budget is not None:
+        body["reasoning_control"] = True
+    t0 = time.time()
+    rtoks = ctoks = 0
+    ended = False
+    stats = {}
+    calls = {}  # tool call index -> {"id", "name", "arguments"}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=900)) as c:
+        try:
+            async with c.stream("POST", f"{url}/v1/chat/completions", json=body) as r:
+                if r.status_code != 200:
+                    text = (await r.aread()).decode("utf-8", "replace")
+                    try:
+                        text = json.loads(text)["error"]["message"]
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                    raise RuntimeError(f"Model hatası ({r.status_code}): {text[:500]}")
+                cid = None
+                async for line in r.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        ev = json.loads(data)
+                    except ValueError:
+                        continue
+                    cid = ev.get("id") or cid
+                    if ev.get("timings"):
+                        stats["timings"] = ev["timings"]
+                    if ev.get("usage"):
+                        stats["usage"] = ev["usage"]
+                    for ch in ev.get("choices") or []:
+                        d = ch.get("delta") or {}
+                        if d.get("reasoning_content"):
+                            rtoks += 1
+                            yield {"t": "r", "d": d["reasoning_content"]}
+                            if budget is not None and not ended and rtoks >= budget and cid:
+                                ended = True
+                                asyncio.create_task(_end_reasoning(url, cid))
+                        if d.get("content"):
+                            ctoks += 1
+                            yield {"t": "c", "d": d["content"]}
+                        for tc in d.get("tool_calls") or []:
+                            slot = calls.setdefault(tc.get("index", 0), {"id": None, "name": "", "arguments": ""})
+                            slot["id"] = tc.get("id") or slot["id"]
+                            fn = tc.get("function") or {}
+                            slot["name"] += fn.get("name") or ""
+                            slot["arguments"] += fn.get("arguments") or ""
+                        if ch.get("finish_reason"):
+                            stats["finish"] = ch["finish_reason"]
+        except httpx.ConnectError:
+            raise ConnectionError(f"Model sunucusuna ulaşılamadı ({url}). Model çalışıyor mu?") from None
+    if calls:
+        yield {"t": "tool_calls", "calls": [calls[k] for k in sorted(calls)]}
+    t = stats.get("timings") or {}
+    u = stats.get("usage") or {}
+    yield {"t": "done", "stats": {
+        "seconds": round(time.time() - t0, 1), "finish": stats.get("finish"),
+        "prompt_tokens": u.get("prompt_tokens") or t.get("prompt_n"),
+        "tokens": u.get("completion_tokens") or t.get("predicted_n") or rtoks + ctoks,
+        "tps": round(t["predicted_per_second"], 1) if t.get("predicted_per_second") else None,
+        "pp_tps": round(t["prompt_per_second"], 1) if t.get("prompt_per_second") else None,
+        "reasoning_cut": ended,
+    }}
+
+
+async def _end_reasoning(url, cid):
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            await c.post(f"{url}/v1/chat/completions/control", json={"id": cid, "action": "reasoning_end"})
+    except httpx.HTTPError:
+        pass
+
+
+def _new_id():
+    return secrets.token_hex(6)
+
+
+def _model_of(model_id):
+    try:
+        return llm.find_model(model_id) if model_id else None
+    except LookupError:
+        return None
+
+
+def local_view(messages, system=""):
+    """The conversation as the local model sees it: its own turns are `assistant`, everything else (the user and
+    Claude, labelled) is `user`; neighbours with the same role are merged (some templates need alternation)."""
+    out = [{"role": "system", "content": system}] if system else []
+    for m in messages:
+        if not m.get("content"):
+            continue
+        author = m.get("author") or ("local" if m["role"] == "assistant" else "user")
+        if author == "local":
+            role, text = "assistant", m["content"]
+        elif author == "claude":
+            role, text = "user", f"[Claude]: {m['content']}"
+        else:
+            role, text = "user", m["content"]
+        if out and out[-1]["role"] == role and role != "system":
+            out[-1]["content"] += "\n\n" + text
+        else:
+            out.append({"role": role, "content": text})
+    return out
+
+
+CONSULT_TOOL = [{
+    "type": "function",
+    "function": {
+        "name": "ask_claude",
+        "description": ("Claude'a (daha güçlü bir bulut modeli) soru sor. Yalnızca gerçekten emin olmadığında, "
+                        "güncel ya da uzmanlık gerektiren bilgi lazım olduğunda veya kullanıcı Claude'a sormanı "
+                        "istediğinde kullan. Soruyu bağlamıyla birlikte tek başına anlaşılır yaz."),
+        "parameters": {"type": "object",
+                       "properties": {"question": {"type": "string", "description": "Claude'a sorulacak soru"}},
+                       "required": ["question"]},
+    },
+}]
+MAX_CONSULTS = 2
+
+
+def _save_settings(conv, settings):
+    keep = ("thinking", "budget", "system", "sampling", "max_tokens", "consult", "claude_model")
+    conv["settings"] = {k: v for k, v in settings.items() if k in keep}
+
+
+def _keep(conv, msg):
+    if msg.get("reasoning") == "":
+        msg.pop("reasoning")
+    if msg.get("content") or msg.get("error") or msg.get("reasoning") or msg.get("consults"):
+        conv["messages"].append(msg)
+        conv["updated"] = time.time()
+        _write(conv)
+
+
+async def send(cid, content, target, settings=None):
+    """Adds the user's message to conversation cid, streams the local model's answer and saves both.
+    target: {"pc", "port"?, "model_id"}. Yields complete()'s events, first {"t": "start", ...}.
+    settings.consult == "auto": the model gets an ask_claude tool; its questions go to Claude (llm_claude) and the
+    answers back to the model, shown as {"t": "consult", "q"} / {"t": "claude", ...} events."""
+    from . import llm_claude
+    conv = get(cid)
+    settings = {**conv.get("settings", {}), **(settings or {})}
+    model_id = target.get("model_id")
+    model = _model_of(model_id)
+    if content:
+        conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "content": content, "ts": time.time()})
+        if conv["title"] == "Yeni sohbet":
+            conv["title"] = re.sub(r"\s+", " ", content).strip()[:70]
+    _save_settings(conv, settings)
+    conv["updated"] = time.time()
+    _write(conv)
+    msgs = local_view(conv["messages"], settings.get("system") or "")
+    reply = {"id": _new_id(), "role": "assistant", "author": "local", "content": "", "reasoning": "",
+             "model": model_id, "model_name": (model or {}).get("name") or model_id, "pc": target.get("pc"),
+             "thinking": settings.get("thinking"), "ts": time.time()}
+    yield {"t": "start", "id": reply["id"], "title": conv["title"]}
+    consult = settings.get("consult") == "auto"
+    try:
+        for rnd in range(MAX_CONSULTS + 1):
+            calls, part = None, ""
+            async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings,
+                                     tools=CONSULT_TOOL if consult and rnd < MAX_CONSULTS else None):
+                if ev["t"] == "r":
+                    reply["reasoning"] += ev["d"]
+                elif ev["t"] == "c":
+                    reply["content"] += ev["d"]
+                    part += ev["d"]
+                elif ev["t"] == "tool_calls":
+                    calls = [x for x in ev["calls"] if x["name"] == "ask_claude"]
+                    continue
+                elif ev["t"] == "done":
+                    reply["stats"] = ev["stats"]
+                yield ev
+            if not calls:
+                break
+            # the model asked Claude: answer each question, then let the model go on with the answers
+            msgs.append({"role": "assistant", "content": part, "tool_calls": [
+                {"id": x["id"] or f"call{i}", "type": "function",
+                 "function": {"name": x["name"], "arguments": x["arguments"]}} for i, x in enumerate(calls)]})
+            for i, x in enumerate(calls):
+                try:
+                    q = json.loads(x["arguments"] or "{}").get("question") or x["arguments"]
+                except ValueError:
+                    q = x["arguments"]
+                yield {"t": "consult", "q": q}
+                entry = {"question": q}
+                try:
+                    ctx = llm_claude.transcript(conv["messages"][-8:], reply["model_name"])
+                    ans = await llm_claude.ask(f"Sohbetin son kısmı:\n\n{ctx}\n\n---\nYerel modelin sana sorusu:\n{q}",
+                                               model=settings.get("claude_model") or "sonnet")
+                    entry.update(answer=ans["text"], model=ans["model"], cost_usd=ans["cost_usd"], seconds=ans["seconds"])
+                except (OSError, RuntimeError, asyncio.TimeoutError) as e:
+                    entry["error"] = str(e)
+                yield {"t": "claude", **entry}
+                reply.setdefault("consults", []).append(entry)
+                msgs.append({"role": "tool", "tool_call_id": x["id"] or f"call{i}",
+                             "content": entry.get("answer") or f"Claude'a ulaşılamadı: {entry.get('error')}"})
+            if reply["content"]:
+                reply["content"] += "\n\n"
+                yield {"t": "c", "d": "\n\n"}
+    except (asyncio.CancelledError, GeneratorExit):
+        reply["stopped"] = True
+        raise
+    except Exception as e:
+        reply["error"] = str(e)
+        yield {"t": "error", "error": str(e)}
+    finally:
+        _keep(conv, reply)
+
+
+async def ask_claude_in_chat(cid, question, claude_model="sonnet"):
+    """The user asks Claude inside a local-model chat: Claude sees the conversation and answers. The answer is
+    saved as a message by "claude" (from then on the local model sees it as "[Claude]: ...")."""
+    from . import llm_claude
+    conv = get(cid)
+    before = list(conv["messages"])
+    if question:
+        conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "content": question,
+                                 "to": "claude", "ts": time.time()})
+        if conv["title"] == "Yeni sohbet":
+            conv["title"] = re.sub(r"\s+", " ", question).strip()[:70]
+        _write(conv)
+    msg = {"id": _new_id(), "role": "assistant", "author": "claude", "content": "", "ts": time.time()}
+    yield {"t": "start", "id": msg["id"], "title": conv["title"], "author": "claude"}
+    try:
+        ctx = llm_claude.transcript(before)
+        ask = question or "Bu sohbet hakkında ne düşünüyorsun? Yerel modelin cevaplarında hata ya da eksik var mı?"
+        prompt = (f"Kullanıcının yerel bir dil modeliyle sohbeti:\n\n{ctx or '(henüz mesaj yok)'}\n\n---\n"
+                  f"Kullanıcı şimdi sana soruyor:\n{ask}")
+        ans = await llm_claude.ask(prompt, model=claude_model or "sonnet")
+        msg.update(content=ans["text"], claude_model=ans["model"], cost_usd=ans["cost_usd"], seconds=ans["seconds"])
+        yield {"t": "c", "d": ans["text"]}
+        yield {"t": "done", "stats": {"seconds": ans["seconds"], "cost_usd": ans["cost_usd"], "model": ans["model"]}}
+    except (asyncio.CancelledError, GeneratorExit):
+        msg["stopped"] = True
+        raise
+    except Exception as e:
+        msg["error"] = str(e)
+        yield {"t": "error", "error": str(e)}
+    finally:
+        _keep(conv, msg)
+
+
+DEBATE_LOCAL = ("Sen {name} adlı yerel bir dil modelisin ve Claude ile bir tartışma/sohbet yapıyorsun; kullanıcı "
+                "izliyor. Konu: {topic}\n{role}Kısa yaz (en fazla ~150 kelime), karşı tarafın son mesajına doğrudan "
+                "cevap ver, kendi görüşünü savun ama haklı noktaları kabul et. Konu hangi dildeyse o dilde yaz.")
+DEBATE_CLAUDE = ("Sen Claude'sun. Kullanıcının bilgisayarında çalışan yerel bir dil modeliyle ({name}) bir "
+                 "tartışma/sohbet yapıyorsun; kullanıcı izliyor. Konu: {topic}\n{role}Kısa yaz (en fazla ~150 "
+                 "kelime), karşı tarafın son mesajına doğrudan cevap ver; yanlışları kibarca düzelt, haklı noktaları "
+                 "kabul et. Araç kullanamazsın. Konu hangi dildeyse o dilde yaz. Yalnızca kendi mesajını yaz.")
+
+
+async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonnet", local_role="", claude_role="",
+                 settings=None):
+    """Claude and a local model talk in turns about `topic` while the user watches. One round = one message from
+    each. Every message is saved as soon as it is complete; stopping (client disconnect) keeps what was said."""
+    from . import llm_claude
+    topic = (topic or "").strip()
+    if not topic:
+        raise ValueError("Tartışma konusu boş")
+    conv = get(cid)
+    settings = {**conv.get("settings", {}), **(settings or {})}
+    model_id = target.get("model_id")
+    model = _model_of(model_id)
+    name = (model or {}).get("name") or model_id or "yerel model"
+    rounds = max(1, min(int(rounds or 3), 10))
+    starter = "yerel model" if first == "local" else "Claude"
+    conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "ts": time.time(), "debate": True,
+                             "content": f"Tartışma konusu: {topic}\n({rounds} tur, {starter} başlıyor)"})
+    if conv["title"] == "Yeni sohbet":
+        conv["title"] = ("Tartışma: " + re.sub(r"\s+", " ", topic).strip())[:70]
+    conv["debate"] = {"topic": topic, "rounds": rounds, "first": first, "claude_model": claude_model,
+                      "local_role": local_role, "claude_role": claude_role}
+    conv["updated"] = time.time()
+    _write(conv)
+    yield {"t": "start", "title": conv["title"]}
+    order = ["local", "claude"] if first == "local" else ["claude", "local"]
+    local_sys = DEBATE_LOCAL.format(name=name, topic=topic, role=f"Rolün: {local_role}\n" if local_role else "")
+    claude_sys = DEBATE_CLAUDE.format(name=name, topic=topic, role=f"Rolün: {claude_role}\n" if claude_role else "")
+    start_at = len(conv["messages"])
+    total_cost = 0.0
+    for rnd in range(rounds):
+        for who in order:
+            said = conv["messages"][start_at:]
+            if who == "local":
+                msg = {"id": _new_id(), "role": "assistant", "author": "local", "content": "", "reasoning": "",
+                       "model": model_id, "model_name": name, "pc": target.get("pc"), "ts": time.time(),
+                       "thinking": settings.get("thinking"), "round": rnd + 1}
+                yield {"t": "turn", "who": "local", "round": rnd + 1, "id": msg["id"], "name": name}
+                msgs = local_view(said, local_sys)
+                if not said:
+                    msgs.append({"role": "user", "content": f"Tartışmayı sen başlat. Konu: {topic}"})
+                elif msgs[-1]["role"] != "user":
+                    msgs.append({"role": "user", "content": "Devam et."})
+                try:
+                    async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings):
+                        if ev["t"] == "r":
+                            msg["reasoning"] += ev["d"]
+                        elif ev["t"] == "c":
+                            msg["content"] += ev["d"]
+                        elif ev["t"] == "done":
+                            msg["stats"] = ev["stats"]
+                        yield ev
+                except (asyncio.CancelledError, GeneratorExit):
+                    msg["stopped"] = True
+                    _keep(conv, msg)
+                    raise
+                except Exception as e:
+                    msg["error"] = str(e)
+                    _keep(conv, msg)
+                    yield {"t": "error", "error": str(e)}
+                    return
+                _keep(conv, msg)
+            else:
+                msg = {"id": _new_id(), "role": "assistant", "author": "claude", "content": "", "ts": time.time(),
+                       "round": rnd + 1}
+                yield {"t": "turn", "who": "claude", "round": rnd + 1, "id": msg["id"], "name": "Claude"}
+                text = llm_claude.transcript(said, name)
+                prompt = (f"Konuşma şu ana kadar:\n\n{text}\n\n---\nŞimdi sıra sende (tur {rnd + 1}/{rounds})."
+                          if said else f"Tartışmayı sen başlat. Konu: {topic}")
+                try:
+                    ans = await llm_claude.ask(prompt, system=claude_sys, model=claude_model or "sonnet")
+                except (asyncio.CancelledError, GeneratorExit):
+                    raise
+                except Exception as e:
+                    msg["error"] = str(e)
+                    _keep(conv, msg)
+                    yield {"t": "error", "error": str(e)}
+                    return
+                total_cost += ans.get("cost_usd") or 0
+                msg.update(content=ans["text"], claude_model=ans["model"], cost_usd=ans["cost_usd"], seconds=ans["seconds"])
+                _keep(conv, msg)
+                yield {"t": "c", "d": ans["text"]}
+                yield {"t": "done", "stats": {"seconds": ans["seconds"], "cost_usd": ans["cost_usd"], "model": ans["model"]}}
+    yield {"t": "end", "cost_usd": round(total_cost, 4)}
+
+
+async def ask_once(prompt, target, system="", settings=None, chat_id=None):
+    """A question from Claude (the MCP tool) to a local model, saved like any other chat (the prompt's author is
+    "claude"). chat_id continues an earlier one. Returns {"chat_id", "answer", "reasoning", "model", "pc", "stats"}."""
+    if chat_id:
+        conv = get(chat_id)
+    else:
+        conv = create("Claude → " + re.sub(r"\s+", " ", prompt).strip()[:60], {"system": system} if system else None)
+    if system:
+        conv["settings"]["system"] = system
+    model = _model_of(target.get("model_id"))
+    conv["messages"].append({"id": _new_id(), "role": "user", "author": "claude", "content": prompt,
+                             "ts": time.time(), "via": "mcp"})
+    # here Claude is the one asking: the local model sees its messages as plain user turns
+    view = [{**m, "author": "user"} if m.get("author") == "claude" else m for m in conv["messages"]]
+    msgs = local_view(view, conv["settings"].get("system") or "")
+    reply = {"id": _new_id(), "role": "assistant", "author": "local", "content": "", "reasoning": "",
+             "model": target.get("model_id"), "model_name": (model or {}).get("name") or target.get("model_id"),
+             "pc": target.get("pc"), "thinking": (settings or {}).get("thinking"), "ts": time.time()}
+    try:
+        async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings or {}):
+            if ev["t"] == "r":
+                reply["reasoning"] += ev["d"]
+            elif ev["t"] == "c":
+                reply["content"] += ev["d"]
+            elif ev["t"] == "done":
+                reply["stats"] = ev["stats"]
+    except Exception as e:
+        reply["error"] = str(e)
+        raise
+    finally:
+        _keep(conv, reply)
+    return {"chat_id": conv["id"], "answer": reply["content"], "reasoning": reply.get("reasoning", ""),
+            "model": reply["model_name"], "pc": reply["pc"], "stats": reply.get("stats")}

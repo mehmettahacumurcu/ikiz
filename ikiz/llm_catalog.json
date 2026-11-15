@@ -1,0 +1,412 @@
+{
+  "_doc": [
+    "Local model catalog used by ikiz/llm.py. Data only: add a model by adding an entry.",
+    "files[].path = path inside the Hugging Face repo; files[].local = file name on disk (default: basename of path);",
+    "files[].alt_sizes = older uploads of the same file that are still accepted as downloaded.",
+    "folder = sub folder under <home>/models for multi-part models.",
+    "thinking.type: none | toggle (chat_template_kwargs.<kwarg>, default enable_thinking) |",
+    "  effort (chat_template_kwargs.reasoning_effort; map = panel level -> template value, no 'off' in map = cannot be switched off) |",
+    "  soft (/think, /no_think in the prompt) | always (cannot be switched off; ikiz ends it early by budget) | auto.",
+    "  Panel levels: off / low (~1k reasoning tokens) / medium (~4k) / high (unlimited); budgets are enforced by ikiz.",
+    "sampling = used when thinking is off (or the model has none); sampling_think = when thinking is on.",
+    "profiles[]: where the model runs. host = PC that runs llama-server and needs the files; rpc = PCs that lend",
+    "  GPU/RAM over llama.cpp RPC (their rpc-server exposes RPC0 = GPU, RPC1 = CPU/RAM; avoid RPC1, it is slow).",
+    "profiles[].tiers: llama-server options (long option names without --, as in models.ini) for contexts up to",
+    "  tiers[].max; the smallest tier that fits the chosen context is used. {} = let llama.cpp --fit decide.",
+    "speed/notes: measured on these PCs (C:\\llm\\bench\\sonuclar.md, 2026-11-02) unless marked 'tahmini'.",
+    "Model list from the 2026-11-15 research report (Fable 5.2); sizes checked against the Hugging Face API."
+  ],
+  "server_defaults": {"flash-attn": "on", "batch-size": 2048, "ubatch-size": 2048, "parallel": 1, "cache-reuse": 256},
+  "thinking_levels": [
+    {"id": "off", "label": "Kapalı"},
+    {"id": "low", "label": "Düşük"},
+    {"id": "medium", "label": "Orta"},
+    {"id": "high", "label": "Yüksek"}
+  ],
+  "models": [
+    {
+      "id": "qwen3.6-35b-a3b",
+      "name": "Qwen3.6 35B-A3B (MTP)",
+      "family": "Qwen3.6", "arch": "MoE 35B, 3B aktif", "quant": "UD-Q4_K_M", "size_gb": 21.1,
+      "tags": ["genel", "kod", "thinking", "önerilen"], "abliterated": false,
+      "repo": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      "files": [{"path": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", "local": "Qwen3.6-35B-A3B-MTP-UD-Q4_K_M.gguf", "size": 22663387424}],
+      "ctx_train": 262144,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "low"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
+      "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
+      "notes": "Varsayılan model: en hızlı ve kod testinde en iyisi (22.5/30), Türkçesi iyi. MTP spekülatif çözme ve uzman önbelleğiyle PC1'de ~150 t/s.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 262144,
+         "speed": "64k: ~150 t/s · 256k: ~93 t/s",
+         "tiers": [
+           {"max": 65536, "args": {"ubatch-size": 1024, "fit": "off", "load-mode": "none", "n-cpu-moe": 23, "moe-cache-mib": 2048, "spec-type": "draft-mtp"}},
+           {"max": 262144, "args": {"ubatch-size": 1024, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "n-cpu-moe": 25, "spec-type": "draft-mtp"}}
+         ]},
+        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
+         "speed": "tahmini ~20-30 t/s (uzmanlar PC2 RAM'inde)",
+         "tiers": [{"max": 65536, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0", "load-mode": "none"}}]}
+      ]
+    },
+    {
+      "id": "qwen3.8-27b",
+      "name": "Qwen3.8 27B",
+      "family": "Qwen3.8", "arch": "Dense 27B", "quant": "UD-Q4_K_M", "size_gb": 15.4,
+      "tags": ["genel", "thinking"], "abliterated": false,
+      "repo": "unsloth/Qwen3.8-27B-GGUF",
+      "files": [{"path": "Qwen3.8-27B-UD-Q4_K_M.gguf", "size": 16564259744, "alt_sizes": [16464440224]}],
+      "ctx_train": 262144,
+      "thinking": {"type": "effort", "kwarg": "reasoning_effort", "map": {"off": "none", "low": "low", "medium": "medium", "high": "xhigh"}, "default": "medium"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
+      "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
+      "notes": "Dense model: her token tüm ağırlıkları kullanır. Bu dosya PC1'e tam sığmaz; iki GPU'ya bölününce uzun context açılır. Düşünme reasoning_effort ile (none/low/medium/xhigh).",
+      "profiles": [
+        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 131072,
+         "speed": "kısa ~25 t/s · 32k ~21 t/s · 131k ~12 t/s",
+         "tiers": [{"max": 131072, "args": {"ubatch-size": 512, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "device": "CUDA0,RPC0", "n-gpu-layers": 99, "tensor-split": "68,32"}}]},
+        {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
+         "speed": "~17-24 t/s (birkaç katman CPU'da)",
+         "tiers": [{"max": 32768, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]}
+      ]
+    },
+    {
+      "id": "qwen3.8-27b-q3",
+      "name": "Qwen3.8 27B (PC1'e tam sığan)",
+      "family": "Qwen3.8", "arch": "Dense 27B", "quant": "UD-Q3_K_XL", "size_gb": 12.2,
+      "tags": ["genel", "thinking"], "abliterated": false,
+      "repo": "unsloth/Qwen3.8-27B-GGUF",
+      "files": [{"path": "Qwen3.8-27B-UD-Q3_K_XL.gguf", "size": 13146393504}],
+      "ctx_train": 262144,
+      "thinking": {"type": "effort", "kwarg": "reasoning_effort", "map": {"off": "none", "low": "low", "medium": "medium", "high": "xhigh"}, "default": "medium"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
+      "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
+      "notes": "Daha küçük quant: tamamı PC1 GPU'sunda, RPC gecikmesi yok. Kalite Q4'ten biraz düşük.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
+         "speed": "tahmini ~40-45 t/s",
+         "tiers": [{"max": 32768, "args": {}}, {"max": 65536, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]}
+      ]
+    },
+    {
+      "id": "gemma-4-26b-a4b",
+      "name": "Gemma 4 26B-A4B",
+      "family": "Gemma 4", "arch": "MoE 26B, 4B aktif", "quant": "UD-Q4_K_M", "size_gb": 15.8,
+      "tags": ["genel", "thinking", "türkçe"], "abliterated": false,
+      "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+      "files": [{"path": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", "size": 16947541728}],
+      "ctx_train": 262144,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
+      "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
+      "notes": "Türkçe için en güçlü aday. Uzmanların bir kısmı CPU'da (llama.cpp --fit ayarlar).",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
+         "speed": "tahmini ~90-120 t/s",
+         "tiers": [{"max": 32768, "args": {"load-mode": "none"}}, {"max": 65536, "args": {"load-mode": "none", "cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]},
+        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
+         "speed": "tahmini ~20-30 t/s",
+         "tiers": [{"max": 32768, "args": {"load-mode": "none", "cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]}
+      ]
+    },
+    {
+      "id": "gemma-4-31b",
+      "name": "Gemma 4 31B",
+      "family": "Gemma 4", "arch": "Dense 31B", "quant": "Q4_K_M", "size_gb": 17.1,
+      "tags": ["genel", "thinking", "türkçe"], "abliterated": false,
+      "repo": "unsloth/gemma-4-31B-it-GGUF",
+      "files": [{"path": "gemma-4-31B-it-Q4_K_M.gguf", "size": 18323733440}],
+      "ctx_train": 262144,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
+      "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
+      "notes": "Dense; iki GPU'ya bölünür. Yerleşim ölçülmedi (llama.cpp --fit böler).",
+      "profiles": [
+        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 16384, "ctx_max": 32768,
+         "speed": "tahmini ~15-22 t/s",
+         "tiers": [{"max": 32768, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0", "device": "CUDA0,RPC0", "ubatch-size": 512}}]}
+      ]
+    },
+    {
+      "id": "gpt-oss-20b",
+      "name": "gpt-oss 20B",
+      "family": "gpt-oss", "arch": "MoE 21B, 3.6B aktif", "quant": "Q4_K_M", "size_gb": 10.8,
+      "tags": ["genel", "thinking"], "abliterated": false,
+      "repo": "unsloth/gpt-oss-20b-GGUF",
+      "files": [{"path": "gpt-oss-20b-Q4_K_M.gguf", "size": 11624759488}],
+      "ctx_train": 131072,
+      "thinking": {"type": "effort", "kwarg": "reasoning_effort", "map": {"low": "low", "medium": "medium", "high": "high"}, "default": "low"},
+      "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0},
+      "notes": "Düşünme kapatılamaz, yalnızca seviyesi seçilir. Türkçesi orta.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
+         "speed": "tahmini ~100-140 t/s", "tiers": [{"max": 131072, "args": {}}]},
+        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
+         "speed": "tahmini ~25-40 t/s", "tiers": [{"max": 32768, "args": {"load-mode": "none"}}]}
+      ]
+    },
+    {
+      "id": "qwen3-coder-30b-a3b",
+      "name": "Qwen3 Coder 30B-A3B",
+      "family": "Qwen3", "arch": "MoE 30B, 3B aktif", "quant": "Q4_K_M", "size_gb": 17.3,
+      "tags": ["kod"], "abliterated": false,
+      "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "files": [{"path": "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", "size": 18556689568}],
+      "ctx_train": 262144,
+      "thinking": {"type": "none"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.05},
+      "notes": "Kod odaklı, düşünmesiz (kod testi 21/30). Ajan/araç kullanımında iyi.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
+         "speed": "64k: ~95-100 t/s · 128k: ~51 t/s",
+         "tiers": [
+           {"max": 65536, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "n-cpu-moe": 22, "moe-cache-mib": 1024}},
+           {"max": 131072, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "n-cpu-moe": 30, "moe-cache-mib": 1024}}
+         ]},
+        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
+         "speed": "tahmini ~20-30 t/s",
+         "tiers": [{"max": 65536, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0", "load-mode": "none"}}]}
+      ]
+    },
+    {
+      "id": "qwen3-30b-a3b-instruct-2507",
+      "name": "Qwen3 30B-A3B Instruct 2507",
+      "family": "Qwen3", "arch": "MoE 30B, 3B aktif", "quant": "Q4_K_M", "size_gb": 17.3,
+      "tags": ["genel"], "abliterated": false,
+      "repo": "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF",
+      "files": [{"path": "Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf", "size": 18556686752}],
+      "ctx_train": 262144,
+      "thinking": {"type": "none"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0},
+      "notes": "Düşünmesiz genel sohbet modeli; hızlı. Qwen3.6'nın gerisinde.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 65536,
+         "speed": "~95-100 t/s",
+         "tiers": [{"max": 65536, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "n-cpu-moe": 22, "moe-cache-mib": 1024}}]},
+        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
+         "speed": "tahmini ~20-30 t/s",
+         "tiers": [{"max": 65536, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0", "load-mode": "none"}}]}
+      ]
+    },
+    {
+      "id": "gemma-4-12b-q6",
+      "name": "Gemma 4 12B",
+      "family": "Gemma 4", "arch": "Dense 12B", "quant": "Q6_K", "size_gb": 9.1,
+      "tags": ["genel", "thinking", "türkçe"], "abliterated": false,
+      "repo": "unsloth/gemma-4-12b-it-GGUF",
+      "files": [{"path": "gemma-4-12b-it-Q6_K.gguf", "size": 9786022720}],
+      "ctx_train": 131072,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
+      "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
+      "notes": "Orta boy, tamamı PC1 GPU'sunda.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
+         "speed": "tahmini ~60-80 t/s", "tiers": [{"max": 65536, "args": {}}]}
+      ]
+    },
+    {
+      "id": "gemma-4-12b-q3",
+      "name": "Gemma 4 12B (PC2'ye sığan)",
+      "family": "Gemma 4", "arch": "Dense 12B", "quant": "UD-Q3_K_XL", "size_gb": 5.6,
+      "tags": ["genel", "thinking", "türkçe"], "abliterated": false,
+      "repo": "unsloth/gemma-4-12b-it-GGUF",
+      "files": [{"path": "gemma-4-12b-it-UD-Q3_K_XL.gguf", "size": 6022684480}],
+      "ctx_train": 131072,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
+      "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
+      "notes": "PC2'nin 8 GB GPU'suna sığan Gemma; context kısa.",
+      "profiles": [
+        {"id": "pc2", "label": "PC2 tek (tam GPU)", "host": "PC2", "rpc": [], "ctx_default": 8192, "ctx_max": 16384,
+         "speed": "tahmini ~35-45 t/s", "tiers": [{"max": 16384, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]}
+      ]
+    },
+    {
+      "id": "qwen3.5-9b",
+      "name": "Qwen3.5 9B",
+      "family": "Qwen3.5", "arch": "Dense 9B", "quant": "Q4_K_M", "size_gb": 5.3,
+      "tags": ["genel", "thinking"], "abliterated": false,
+      "repo": "unsloth/Qwen3.5-9B-GGUF",
+      "files": [{"path": "Qwen3.5-9B-Q4_K_M.gguf", "size": 5680522464}],
+      "ctx_train": 262144,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
+      "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
+      "notes": "PC2'nin ana modeli: tamamı 3060 Ti'de.",
+      "profiles": [
+        {"id": "pc2", "label": "PC2 tek (tam GPU)", "host": "PC2", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
+         "speed": "tahmini ~45-60 t/s", "tiers": [{"max": 16384, "args": {}}, {"max": 32768, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]},
+        {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
+         "speed": "tahmini ~100+ t/s", "tiers": [{"max": 131072, "args": {}}]}
+      ]
+    },
+    {
+      "id": "gemma-4-e4b",
+      "name": "Gemma 4 E4B",
+      "family": "Gemma 4", "arch": "Küçük (E4B)", "quant": "Q4_K_M", "size_gb": 4.6,
+      "tags": ["genel", "küçük"], "abliterated": false,
+      "repo": "unsloth/gemma-4-E4B-it-GGUF",
+      "files": [{"path": "gemma-4-E4B-it-Q4_K_M.gguf", "size": 4977171584}],
+      "ctx_train": 131072,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
+      "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
+      "notes": "Hızlı, küçük model; basit işler için.",
+      "profiles": [
+        {"id": "pc2", "label": "PC2 tek (tam GPU)", "host": "PC2", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
+         "speed": "tahmini ~60+ t/s", "tiers": [{"max": 32768, "args": {}}]}
+      ]
+    },
+    {
+      "id": "qwen3-next-80b-a3b",
+      "name": "Qwen3-Next 80B-A3B Instruct",
+      "family": "Qwen3-Next", "arch": "MoE 80B, 3B aktif", "quant": "Q4_K_M", "size_gb": 45.2,
+      "tags": ["genel", "büyük"], "abliterated": false,
+      "repo": "unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF",
+      "files": [{"path": "Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf", "size": 48506100512}],
+      "ctx_train": 262144,
+      "thinking": {"type": "none"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0},
+      "notes": "PC1 RAM'ine sığmaz; PC2 GPU'su gerekir. İlk yükleme ~1 dk, ilk istekler ısınana kadar yavaş.",
+      "profiles": [
+        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 131072, "ctx_max": 262144,
+         "speed": "kısa ~24-37 t/s, derin bağlamda 9-17 t/s",
+         "tiers": [
+           {"max": 131072, "args": {"ubatch-size": 1024, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "device": "RPC0,CUDA0", "n-gpu-layers": 99, "tensor-split": "7,42", "override-tensor": "blk\\.(1[8-9]|2[0-9]|3[0-9]|4[0-8])\\.ffn_(up|down|gate)_exps=CPU"}},
+           {"max": 262144, "args": {"ubatch-size": 1024, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "device": "RPC0,CUDA0", "n-gpu-layers": 99, "tensor-split": "7,42", "override-tensor": "blk\\.(1[6-9]|2[0-9]|3[0-9]|4[0-8])\\.ffn_(up|down|gate)_exps=CPU"}}
+         ]}
+      ]
+    },
+    {
+      "id": "qwen3.5-122b-a10b",
+      "name": "Qwen3.5 122B-A10B",
+      "family": "Qwen3.5", "arch": "MoE 122B, 10B aktif", "quant": "UD-IQ4_XS", "size_gb": 56.1,
+      "tags": ["genel", "thinking", "büyük"], "abliterated": false,
+      "repo": "unsloth/Qwen3.5-122B-A10B-GGUF", "folder": "Qwen3.5-122B-A10B-UD-IQ4_XS",
+      "files": [
+        {"path": "UD-IQ4_XS/Qwen3.5-122B-A10B-UD-IQ4_XS-00001-of-00003.gguf", "size": 10943552},
+        {"path": "UD-IQ4_XS/Qwen3.5-122B-A10B-UD-IQ4_XS-00002-of-00003.gguf", "size": 49719606080},
+        {"path": "UD-IQ4_XS/Qwen3.5-122B-A10B-UD-IQ4_XS-00003-of-00003.gguf", "size": 10498961024}
+      ],
+      "ctx_train": 262144,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
+      "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
+      "notes": "En büyük model; iki PC'nin GPU'su ve RAM'i birlikte gerekir. Yavaş (~6 t/s), uzun context pratik değil.",
+      "profiles": [
+        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC, GPU+RAM)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 131072,
+         "speed": "~6 t/s, prompt ~55-60 t/s",
+         "tiers": [{"max": 131072, "args": {"ubatch-size": 512, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "device": "RPC0,RPC1,CUDA0", "n-gpu-layers": 99, "tensor-split": "5,15,29", "override-tensor": "blk\\.(29|3[0-9]|4[0-8])\\.ffn_(up|down|gate)_exps=CPU"}}]}
+      ]
+    },
+
+    {
+      "id": "qwen3.6-35b-a3b-heretic",
+      "name": "Qwen3.6 35B-A3B Heretic (MTP)",
+      "family": "Qwen3.6", "arch": "MoE 35B, 3B aktif", "quant": "Q4_K_M", "size_gb": 20.3,
+      "tags": ["genel", "thinking"], "abliterated": true,
+      "repo": "llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF",
+      "files": [{"path": "Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-Q4_K_M.gguf", "size": 21780313248}],
+      "ctx_train": 262144,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "low"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
+      "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
+      "notes": "Sansürsüz (heretic). Kartta ölçülmüş kalite var: ret 83→10/100, MMLU 83.71→83.39. MTP korunmuş.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 262144,
+         "speed": "tahmini ~140-150 t/s (Qwen3.6 ayarlarıyla)",
+         "tiers": [
+           {"max": 65536, "args": {"ubatch-size": 1024, "fit": "off", "load-mode": "none", "n-cpu-moe": 23, "moe-cache-mib": 2048, "spec-type": "draft-mtp"}},
+           {"max": 262144, "args": {"ubatch-size": 1024, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "n-cpu-moe": 25, "spec-type": "draft-mtp"}}
+         ]}
+      ]
+    },
+    {
+      "id": "qwen3.6-35b-a3b-abliterated",
+      "name": "Huihui Qwen3.6 35B-A3B Abliterated (MTP)",
+      "family": "Qwen3.6", "arch": "MoE 35B, 3B aktif", "quant": "Q4_K", "size_gb": 20.2,
+      "tags": ["genel", "thinking"], "abliterated": true,
+      "repo": "huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated-MTP-GGUF",
+      "files": [{"path": "Huihui-Qwen3.6-35B-A3B-abliterated-ggml-model-Q4_K.gguf", "size": 21712409824}],
+      "ctx_train": 262144,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "low"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
+      "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
+      "notes": "Abliterated (huihui-ai). Kalite ölçümü yok.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 262144,
+         "speed": "tahmini ~140-150 t/s",
+         "tiers": [
+           {"max": 65536, "args": {"ubatch-size": 1024, "fit": "off", "load-mode": "none", "n-cpu-moe": 23, "moe-cache-mib": 2048, "spec-type": "draft-mtp"}},
+           {"max": 262144, "args": {"ubatch-size": 1024, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "n-cpu-moe": 25, "spec-type": "draft-mtp"}}
+         ]}
+      ]
+    },
+    {
+      "id": "qwen3.8-27b-abliterated",
+      "name": "Huihui Qwen3.8 27B Abliterated",
+      "family": "Qwen3.8", "arch": "Dense 27B", "quant": "UD-IQ4_XS", "size_gb": 13.4,
+      "tags": ["genel", "thinking"], "abliterated": true,
+      "repo": "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
+      "files": [{"path": "Huihui-Qwen3.8-27B-abliterated-UD-IQ4_XS.gguf", "size": 14403496864}],
+      "ctx_train": 262144,
+      "thinking": {"type": "effort", "kwarg": "reasoning_effort", "map": {"off": "none", "low": "low", "medium": "medium", "high": "xhigh"}, "default": "medium"},
+      "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
+      "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
+      "notes": "Abliterated (huihui-ai). IQ4_XS: PC1'e kısa context'le tam sığar; uzun context için PC2 ile birlikte.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 8192, "ctx_max": 16384,
+         "speed": "tahmini ~40-45 t/s", "tiers": [{"max": 16384, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]},
+        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 131072,
+         "speed": "tahmini ~21-25 t/s",
+         "tiers": [{"max": 131072, "args": {"ubatch-size": 512, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "device": "CUDA0,RPC0", "n-gpu-layers": 99, "tensor-split": "68,32"}}]}
+      ]
+    },
+    {
+      "id": "gemma-4-26b-a4b-abliterated",
+      "name": "Huihui Gemma 4 26B-A4B Abliterated",
+      "family": "Gemma 4", "arch": "MoE 26B, 4B aktif", "quant": "Q4_K (QAT)", "size_gb": 15.6,
+      "tags": ["genel", "thinking", "türkçe"], "abliterated": true,
+      "repo": "huihui-ai/Huihui-gemma-4-26B-A4B-it-qat-q4_0-unquantized-abliterated-GGUF",
+      "files": [{"path": "Huihui-gemma-4-26B-A4B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf", "size": 16796015648}],
+      "ctx_train": 262144,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
+      "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
+      "notes": "Abliterated (huihui-ai), QAT tabanlı.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
+         "speed": "tahmini ~90-120 t/s",
+         "tiers": [{"max": 32768, "args": {"load-mode": "none"}}, {"max": 65536, "args": {"load-mode": "none", "cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]}
+      ]
+    },
+    {
+      "id": "gemma-4-12b-abliterated",
+      "name": "Huihui Gemma 4 12B Abliterated",
+      "family": "Gemma 4", "arch": "Dense 12B", "quant": "Q4_K (QAT)", "size_gb": 6.9,
+      "tags": ["genel", "thinking", "türkçe"], "abliterated": true,
+      "repo": "huihui-ai/Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-GGUF",
+      "files": [{"path": "Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf", "size": 7381382240}],
+      "ctx_train": 131072,
+      "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
+      "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
+      "notes": "Abliterated (huihui-ai). PC2'de birkaç katman CPU'ya taşabilir.",
+      "profiles": [
+        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 8192, "ctx_max": 16384,
+         "speed": "tahmini ~25-40 t/s", "tiers": [{"max": 16384, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]},
+        {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
+         "speed": "tahmini ~70-90 t/s", "tiers": [{"max": 65536, "args": {}}]}
+      ]
+    },
+    {
+      "id": "gpt-oss-20b-heretic",
+      "name": "gpt-oss 20B Heretic",
+      "family": "gpt-oss", "arch": "MoE 21B, 3.6B aktif", "quant": "MXFP4_MOE", "size_gb": 11.3,
+      "tags": ["genel", "thinking"], "abliterated": true,
+      "repo": "bartowski/p-e-w_gpt-oss-20b-heretic-GGUF",
+      "files": [{"path": "p-e-w_gpt-oss-20b-heretic-MXFP4_MOE.gguf", "size": 12109566944}],
+      "ctx_train": 131072,
+      "thinking": {"type": "effort", "kwarg": "reasoning_effort", "map": {"low": "low", "medium": "medium", "high": "high"}, "default": "low"},
+      "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0},
+      "notes": "Sansürsüz (heretic). Model kartında chat template uyarısı var; cevaplar bozuk görünürse bu yüzdendir.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
+         "speed": "tahmini ~100-140 t/s", "tiers": [{"max": 131072, "args": {}}]}
+      ]
+    }
+  ]
+}

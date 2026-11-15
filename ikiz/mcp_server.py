@@ -225,3 +225,45 @@ async def claude_run_stop(run_id: str, pc: str = "") -> dict:
 @_doc("Show a notification in the ikiz panel of that PC (e.g. when a long job finishes).")
 async def notify(title: str, message: str = "", pc: str = "") -> str:
     return await _call("notify", locals())
+
+
+# ---- local LLMs (llama.cpp on the home PCs, see llm_tools.py) ----------------------
+
+@mcp.tool()
+async def local_llm_status() -> dict:
+    """Local LLMs on the home PCs: `running` (model, PC, ctx, ready) and `startable` (catalog models already
+    downloaded somewhere, with their profiles: PC1 alone / PC2 alone / PC1+PC2). Use before local_llm_ask."""
+    from . import llm_tools
+    return await llm_tools.status(run=_caller_run())
+
+
+@mcp.tool()
+async def local_llm_ask(prompt: str, model: str = "", pc: str = "", system: str = "", thinking: str = "",
+                        max_tokens: int = 0, chat_id: str = "", start_if_needed: bool = False, profile: str = "",
+                        ctx: int = 0, wait_sec: int = 240) -> dict:
+    """Give a task to a local model running on a home PC and get its answer (private, free, no internet; good for
+    drafts, bulk text work, second opinions, uncensored models). Uses the running model (filter with model / pc).
+    thinking: off | low | medium | high (models without thinking ignore it). chat_id continues an earlier
+    conversation (returned by the previous call); every exchange is saved in the panel's LLM chat history.
+    If nothing runs you get ok=false with what can be started; then either ask the user or call again with
+    start_if_needed=true and model=<id from startable> (loading takes 20 s - 2 min; wait_sec caps the wait).
+    Never stop a model the user is using without asking."""
+    from . import llm_tools
+    return await llm_tools.ask(prompt, model, pc, system, thinking, max_tokens, start_if_needed, profile, ctx,
+                               chat_id, wait_sec, run=_caller_run())
+
+
+@mcp.tool()
+async def local_llm_start(model: str, profile: str = "", ctx: int = 0, wait_sec: int = 240) -> dict:
+    """Start a downloaded catalog model (ids from local_llm_status → startable). profile: e.g. "pc1", "pc2",
+    "pc1+pc2" (default: the first usable one); ctx: context size (default: the profile's). Fails if that PC already
+    runs a model. Returns state ready, or loading when wait_sec ran out."""
+    from . import llm_tools
+    return await llm_tools.start(model, profile, ctx, wait_sec, run=_caller_run())
+
+
+@mcp.tool()
+async def local_llm_stop(pc: str) -> dict:
+    """Stop the local model running on that PC (its RPC helpers on other PCs stop too). Ask the user first."""
+    from . import llm_tools
+    return await llm_tools.stop(pc, run=_caller_run())

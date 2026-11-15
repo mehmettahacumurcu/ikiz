@@ -1,0 +1,210 @@
+# Yerel LLM bölümü
+
+Panelin **LLM** sayfası evdeki PC'lerde llama.cpp ile yerel modelleri kurar, indirir, çalıştırır ve onlarla
+sohbet ettirir. Üç sekmesi var: **Sohbet**, **Modeller**, **Kurulum**.
+
+## Eskiden neden hiç model görünmüyordu?
+
+- ikiz llama.cpp'yi yalnızca `C:\ikiz\tools\llama` içinde, modelleri de yalnızca `~/models` ve paylaşım
+  klasöründe arıyordu. Oysa kurulum PC1'de `C:\llm` (motor `C:\llm\llama`, modeller `C:\llm\models`),
+  PC2'de `E:\llm` altında. Config'teki `llama_dir` ve `model_dirs` de boştu.
+- llama.cpp'nin yeni sürümlerinde `rpc-server.exe` dosyasının adı `ggml-rpc-server.exe` oldu; eski kod onu da
+  bulamıyordu.
+
+Şimdi ikiz her sürücüde `<sürücü>:\llm` klasörünü kendisi buluyor. Ayarlı preset'ler (`C:\llm\models.ini`)
+kataloğa taşındı.
+
+## Kullanım
+
+**Kurulum:** Her PC için motor sürümü, klasörler, boş disk alanı, model sunucusu ve GPU paylaşımı burada
+görünür. Kurulumu olmayan bir PC'de (ör. ileride LAPTOP) **Tek tuşla kur** düğmesi şunları yapar:
+`<en boş sürücü>:\llm` klasörünü hazırlar ve GitHub'daki resmi llama.cpp CUDA paketini kurar (sürücü R580 öncesiyse
+CUDA 12 paketini, bozuk çıktı verdiği bilinen CUDA 13.2'yi de atlar). Var olan kurulum ezilmez; **Motoru
+güncelle** yeni sürümü ayrı bir klasöre kurar. PC1 ile PC2'nin birlikte çalışabilmesi (RPC) için iki PC'de de aynı
+llama.cpp sürümü olmalı. Bu yüzden tek tuş kurulum diğer PC'lerdeki sürümü (şu an b12032) kurar. Sürümler
+farklıysa panel uyarır. Windows Akıllı Uygulama Denetimi açıksa ya da değerlendirme modundaysa, Kurulum sekmesi
+bunu ve nasıl kapatılacağını gösterir: bu ayar llama.cpp'nin imzasız DLL'lerini engelleyebiliyor.
+
+**Modeller:** Katalog `ikiz/llm_catalog.json` dosyasındadır: 20 model, 6'sı abliterated/heretic. Liste
+15 Kasım'daki araştırma raporundan geliyor; boyutlar Hugging Face'ten doğrulandı. Her modelin yanında şunlar
+yazar: hangi PC'de çalışacağı (PC1 tek / PC2 tek / PC1 + PC2), context aralığı, hız ve o PC'de indirilmiş olup
+olmadığı. Hızlar ölçülmüşse 2 Kasım benchmark'ından gelir; ölçülmemişse "tahmini" diye işaretlidir. Modeller her
+sürücüdeki `\llm\models` ve `\llm-*` klasörlerinde de aranır (ör. PC2'deki `B:\llm-models-dl`). Diskte bulunan
+ama katalogda olmayan `.gguf` dosyaları "diskte bulundu" etiketiyle listelenir.
+- **İndir:** Hugging Face'ten o profilin ana PC'sine (`<sürücü>:\llm\models`) indirir. Önce boyutu ve boş alanı
+  sorar. 6 paralel parçayla iner; iptal edilirse kaldığı yerden devam eder.
+- **Başlat:** Düşünme seviyesini ve context boyutunu seç, Başlat'a bas. Profil PC1+PC2 ise ikiz önce PC2'de
+  GPU paylaşımını (`ggml-rpc-server`) açar, sonra PC1'de modeli başlatır. Model hazır olunca, üstteki
+  "Başlat'a basınca sohbet … ile … PC'sinde açılsın" seçimine göre sohbet uygulaması yeni bir pencerede açılır
+  (bkz. aşağıda "Sohbet uygulaması"). Panelin kendi sohbeti yedek seçenek olarak duruyor. Model durdurulunca
+  PC2'deki paylaşım da kapanır. Her PC'de aynı anda tek model çalışır; GPU'sunu paylaşan bir PC kendi modelini
+  çalıştıramaz.
+- Düşünme seviyesi sunucu başlatılırken uygulanır, bu yüzden her uygulamada geçerlidir:
+  - Qwen3.5/3.6/Gemma'da "Kapalı" → `--reasoning off`, diğer seviyeler → `--reasoning-budget 1024/4096/sınırsız`.
+  - Qwen3.8 ve gpt-oss'ta → `--chat-template-kwargs {"reasoning_effort": …}`.
+- **Sil:** Model dosyalarını o PC'den kalıcı olarak siler (onay ister).
+
+**Sohbet uygulaması (harness):** Modeller sekmesinin üstünde "Başlat'a basınca sohbet [uygulama] ile [PC]
+PC'sinde açılsın" seçicisi var. Son seçim hem tarayıcıda hem o PC'nin ayarında hatırlanır.
+
+| Uygulama | Sürüm | Neden listede |
+|---|---|---|
+| opencode | 1.19.5 | Kullanıcı zaten kullanıyordu; düşünmeyi ayrı gösteriyor, MCP var, oturumları CLI'dan yönetilebiliyor. Kod işinde güçlü. |
+| Goose | 1.57.0 | Kullanıcı zaten kullanıyordu; MCP eklentileri temel tasarımında, oturumları saklıyor. |
+| pi | 1.5.2 | Hızlı ve minimal; düşünme seviyeleri, MCP (`mcp.json`) ve dosya olarak saklanan oturumlar var. Kabuk aracı için Git Bash kullanıyor (PC1 ve PC2'de var). |
+| Hermes Agent | 0.19.0 | Kullanıcı istedi; genel asistan (hafıza, beceriler, MCP). Native Windows'ta çalıştı. `hermes-agent[mcp,cli]` ile kurulur; MCP eki olmadan `ask_claude` aracını göremiyor. 64k ve üstü context önerilir. |
+
+Listeye alınmayanlar:
+- Codex ve Gemini CLI: PC2'de kurulu, ama kendi bulut modellerine bağlılar.
+- LM Studio ve Ollama: kendi motorları var; ikiz'in llama.cpp, RPC ve preset düzenine bağlanmıyorlar.
+
+- **Hangi PC'de:** Uygulama seçilen PC'de açılır (varsayılan PC1). Model başka bir PC'de çalışıyorsa uygulama o
+  PC'nin llama-server'ına bağlanır.
+- **Kullanıcının kendi kurulumlarına dokunulmaz:** Bütün uygulamalar ikiz'in `tools\<id>` klasöründen çalışır.
+  Ayarları ve oturumları `tools\<id>\home` altında durur; bunu ortam değişkenleri sağlar:
+  - opencode: `XDG_*_HOME`
+  - Goose: `GOOSE_PATH_ROOT`
+  - pi: `PI_CODING_AGENT_DIR`
+  - Hermes: `HERMES_HOME`
+
+  Bu yüzden kullanıcının `C:\llm\apps` altındaki ve profilindeki ayarları değişmez. Uygulamalar `~\llm-sohbet`
+  klasöründe açılır.
+- **Claude'a danışma:** Her uygulamaya küçük bir MCP sunucusu (`ikiz/mcp_local.py`) eklenir. Yerel model
+  `ask_claude` aracıyla ikiz üzerinden Claude'a danışabilir. Token komut satırında görünmez; config.json'dan okunur.
+  Not: bu uygulamaların kabuk araçları olduğu için yerel model dosyaları okuyabilir. Testte, MCP'siz kurulan Hermes
+  aracı bulamayınca config dosyasını okuyup uç noktayı kendisi çağırdı. Bu, ajan uygulamalarının doğası.
+- **Oturumlar:** Sohbet sekmesinde "Sohbet uygulamalarındaki oturumlar" başlığı altında dört uygulamanın
+  oturumları listelenir. Tıklamak oturumu çalışan modelle yeniden açar. ✕ ile silme:
+  - opencode, pi ve Hermes'te doğrudan.
+  - Goose onay istediği için küçük bir Goose penceresi açılır; silme orada Enter ile onaylanır.
+
+## Araçlar: taşınabilir kurulum (tools klasörü)
+
+llama.cpp, dört sohbet uygulaması ve ihtiyaç duydukları Node.js ile uv, ikiz klasörünün içindeki `tools\`
+klasöründe yaşar. Bu klasör git'e girmez. Sürümler, indirme adresleri ve sha256 değerleri
+`ikiz/tools_manifest.json` dosyasında sabittir; repo'ya binary konmaz.
+- **Kurulum sırası:** Kurulum sekmesindeki "Kur" ya da "Hepsini kur" düğmesi her araç için sırayla şunları dener:
+  1. **Bu PC'deki aynı sürüm** (ör. `C:\llm\apps\opencode-cli`, `C:\llm\llama`): kopyalanır, kaynağa dokunulmaz.
+  2. **Ağdaki başka bir ikiz PC:** O PC'nin `tools\<id>` klasörü tek parça bir akışla çekilir.
+  3. **Resmi kaynak:** GitHub sürümleri, nodejs.org, npm, PyPI (uv ile). Zip dosyalarının sha256'sı doğrulanır.
+- **Hermes'in LAN kopyası:** Python ortamı kopyalandığı PC'nin klasör yolunu içerdiği için, kopyadan sonra uv ile
+  o PC'ye uyarlanır.
+- **Modeller:** Model indirirken de önce LAN'a bakılır. Başka bir PC'de varsa oradan kopyalanır (testte
+  ~72 MB/s; Hugging Face'te ~1.1 MB/s ölçülmüştü). "Bu PC'nin modellerini LAN'dan getir" düğmesi, bu PC'de
+  çalışacak profili olan ama burada eksik olan modelleri diğer PC'den çeker.
+- **Format sonrası (PC2):**
+  1. `kur.ps1` ile ikiz'i kur.
+  2. Panelde LLM → Kurulum → PC2 → "Hepsini kur". Testte PC2'deki 7 aracın tamamı PC1'den ~2 dakikada geldi.
+  3. "Bu PC'nin modellerini LAN'dan getir".
+- **Disk:** PC1'de `tools` ~1.8 GB. PC2'ye LAN'dan gelen kopyada uv önbelleği yok, ~1.6 GB.
+
+**Sohbet:** Soldaki liste tüm PC'lerdeki yerel LLM sohbetlerini gösterir; aranabilir, açılabilir ve ✕ ile
+silinebilir. Cevaplar akışlı gelir. Düşünme metni cevaptan ayrı, katlanabilir bir bölümde görünür.
+- **Düşünme:** Kapalı / Düşük (~1k token) / Orta (~4k) / Yüksek (sınırsız). Her model kendi mekanizmasıyla
+  ayarlanır:
+  - Qwen3.5/3.6 ve Gemma 4: `enable_thinking`.
+  - Qwen3.8: `reasoning_effort`; seviyeler none / low / medium / xhigh değerlerine eşlenir.
+  - gpt-oss: `reasoning_effort` low/medium/high; düşünme kapatılamaz.
+
+  Düşünme açıkken ve kapalıyken modelin önerdiği farklı sampling ayarları kullanılır. Bütçe dolunca ikiz llama-server'a "düşünmeyi bitir" der (`reasoning_control`). Bütçeyi
+  **Ayarlar** bölümünden token olarak da verebilirsin.
+- **Context:** Çalışan modelin context'i seçilebilir; değiştirince model o boyutla yeniden başlar. Alttaki
+  sayaç ne kadarının dolduğunu gösterir.
+- **Ayarlar:** Sistem mesajı, sıcaklık, en çok token, düşünme bütçesi. Sohbetle birlikte kaydedilir.
+- Sohbetler, paneli sunan PC'nin ikiz klasöründe (`llm-chats\<id>.json`) saklanır. Bir sohbet
+  başka bir PC'de çalışan modelle de sürdürülebilir.
+
+## Altyapı notu
+
+Altyapı llama.cpp. Ollama'da PC'ler arası RPC ve MoE/MTP ayarları yok. ikiz, router modu
+(`--models-preset`) yerine her başlatmada tek bir llama-server açıyor ve preset ayarlarını katalogdan komut
+satırına çeviriyor. Bunun nedenleri:
+- context her başlatmada seçilebiliyor;
+- PC2'deki GPU paylaşımı, model başlarken açılıp model durunca kapanıyor;
+- durum ve kayıtlar model başına görülebiliyor.
+
+`C:\llm\models.ini` ve `llm-baslat.ps1` olduğu gibi duruyor.
+
+## Test edilenler (2026-11-15, ayrı test örnekleriyle)
+
+| Ne | Sonuç |
+|---|---|
+| Qwen3.6 35B-A3B, PC1 tek, 64k | 21 sn'de yüklendi, sohbet ~130 t/s; Düşük, Kapalı ve bütçe kesme (40 token) çalıştı |
+| Qwen3.8 27B, PC1 + PC2 (RPC), 32k | PC2 paylaşımı kendiliğinden açıldı, 34 sn'de yüklendi, ~22.7 t/s; durdurunca PC2 paylaşımı kapandı |
+| Qwen3.6 35B-A3B, PC2 tek, 32k (dosya `B:\llm-models-dl`) | 63 sn'de yüklendi, ~25.7 t/s; sohbet PC1'deki panelden yapıldı |
+| Qwen3.8 27B, PC1 tek, 16k (`--fit`) | Düşünme Kapalı → `reasoning_effort=none` (düşünme yok), Düşük → kısa düşünme |
+| Durdur düğmesi | Yarım cevap "durduruldu" olarak kaydedildi |
+| Geçmiş | Kaydetme, yeniden açma ve silme çalıştı |
+| İndirici | 11 MB'lık bir HF parçası 6 paralel parçayla indirildi |
+
+## Canlı sisteme taşıma
+
+Bu iş `claude/llm-bolumu-780a2e` dalında (`feat/uzak-gelistirme` tabanlı). Taşımak senin kararın:
+
+1. **PC1** (`C:\ikiz`, git): dalı birleştir (`git merge claude/llm-bolumu-780a2e`), sonra ajanı yeniden başlat
+   (`POST /api/restart`; ikiz bunu kendisi yapar, çalışan iş varsa önce uyarır). Yeni bağımlılık yok.
+2. **PC2** (`D:\dev\ikiz`, git yok): `ikiz` klasörünün tamamını PC1'den kopyala (Dosyalar sayfası ya da
+   `send_file`), sonra PC2 ajanını yeniden başlat.
+3. Portlar değişmedi: model sunucusu 8080, GPU paylaşımı 50052. İki PC'nin güvenlik duvarında bu portlar
+   zaten açık (`ikiz` kuralı).
+4. `C:\llm\llm-baslat.ps1` (llama-server router) da 8080 portunu kullanır. İkisini aynı anda çalıştırma;
+   panel bu durumu "ikiz dışında bir llama-server çalışıyor" diye gösterir.
+5. Windows Akıllı Uygulama Denetimi 15 Kasım'da PC1'de llama.cpp'yi engelledi; kullanıcı ayarı kapattı ve
+   şu an iki PC'de de kapalı. LAPTOP gibi yeni bir PC'de açıksa Kurulum sekmesi uyarır.
+6. GPU paylaşımı (`ggml-rpc-server`) artık `0.0.0.0` yerine PC'nin LAN IP'sine bağlanıyor. İstersen güvenlik
+   duvarında 50052'yi yalnız 192.168.1.100'e açabilirsin; bunu ikiz yapmaz.
+7. Canlıya geçince her PC'de LLM → Kurulum → "Hepsini kur" bir kez çalıştırılmalı: araçlar `C:\ikiz\tools`
+   (PC2'de `D:\dev\ikiz\tools`) içine gelir. PC1'de bu işlem `C:\llm` kopyalarından, PC2'de PC1'den yapılır;
+   internetten bir şey inmez. Bu yapılana kadar ikiz eski `<sürücü>:\llm\llama` kurulumunu kullanmaya devam eder.
+8. Test kalıntıları:
+   - PC2'de `D:\dev\ikiz-test-llm` (araçlarla birlikte ~1.6 GB) silinebilir.
+   - PC1'de bu çalışma ağacının `tools` klasöründe (~1.8 GB) test araçları var; çalışma ağacıyla birlikte silinir.
+
+## Yerel modeller ve Claude birlikte
+
+Claude çağrıları, paneli sunan PC'deki Claude Code ile yapılır (ikiz'in zaten bulduğu CLI). Her soru tek bir
+`claude -p` çağrısıdır: araç yok, MCP yok, kalıcı oturum yok, kısa bir sistem mesajı var. Her çağrı kullanıcının
+Claude kotasından harcar. Panel her Claude mesajının yanında tahmini API fiyatını gösterir; abonelik çağrı başına
+ücretlendirilmez. Panelde Claude modeli seçilebilir (varsayılan Sonnet; deneme için Haiku ucuzdur).
+
+**(a) Claude yerel modele iş verir (MCP araçları).** ikiz MCP sunucusunda dört yeni araç var:
+- `local_llm_status`: Hangi PC'de hangi model çalışıyor, hangi indirilmiş modeller başlatılabilir.
+- `local_llm_ask(prompt, model?, pc?, system?, thinking?, chat_id?, start_if_needed?, ...)`: Çalışan modele sorar,
+  cevabı döndürür. `chat_id` ile konuşma sürer. Her alışveriş panelin LLM sohbet geçmişine "Claude → …" başlığıyla
+  kaydedilir.
+- `local_llm_start(model, profile?, ctx?)` ve `local_llm_stop(pc)`.
+
+Model çalışmıyorsa `local_llm_ask` hata fırlatmaz. `ok: false` döner; yanında çalışanları, başlatılabilecekleri
+ve ne yapılabileceğini yazar. Claude ya kullanıcıya sorar ya da `start_if_needed=true` ile modeli başlatır.
+Araç açıklaması, kullanıcının kullandığı bir modeli sormadan durdurmamasını söyler. Bir PC'de zaten model
+çalışıyorsa `local_llm_start` o PC'de yeni model başlatmaz. Headless ikiz sohbetlerinin PC sınırlarına ve
+"modellere kapalı" PC'lere uyulur.
+
+**(b) Panel sohbetinde Claude'a danışma.** İki yol var:
+- **Claude'a sor** düğmesi: Kutudaki metni (boşsa "sohbeti değerlendir") Claude'a sorar. Claude sohbetin tamamını
+  görür ve cevabı sohbete "Claude" mesajı olarak eklenir. Yerel model sonraki mesajlarda bunu `[Claude]: …`
+  olarak görür.
+- **Ayarlar → Claude'a danışma: Model gerekince sorar:** Yerel modele `ask_claude` aracı verilir (llama.cpp
+  araç çağrısı). Model emin olmadığında ya da kullanıcı istediğinde soruyu kendisi Claude'a gönderir ve cevabı
+  kullanarak devam eder. Mesaj başına en çok 2 danışma yapılır. Danışmalar cevabın üstünde katlanabilir
+  "Claude'a danıştı: …" kutularında görünür.
+
+**(c) Claude ile tartışma.** Sohbet listesindeki **Claude ile tartışma** düğmesi bir form açar. Formda konu,
+tur sayısı (1–10; bir tur = iki tarafın birer mesajı), kimin başlayacağı, Claude modeli ve isteğe bağlı roller
+(ör. "kedileri savun") seçilir. Yerel modelin mesajları akışlı gelir, Claude'unkiler bütün halinde. **Durdur**
+istenen an keser. Her mesaj tamamlanınca kaydedilir ve tartışma geçmişte normal bir sohbet olarak durur.
+
+| Test (15 Kasım, Qwen3.6 PC1, Claude Haiku) | Sonuç |
+|---|---|
+| Claude'a sor | Claude, yerel modelin "en uzun nehir Fırat" hatasını düzeltti; yerel model sonraki mesajda bunu kabul etti |
+| Otomatik danışma | Model `ask_claude` aracını çağırdı, Claude'un cevabıyla yanıt verdi |
+| Tartışma (1 tur, roller verilerek) | İki mesaj akışlı geldi ve kaydedildi; 2 turluk denemede Durdur çalıştı |
+| MCP `local_llm_status` / `local_llm_ask` | Cevap geldi, `chat_id` ile ikinci soru önceki cevabı hatırladı; model yokken `ok:false` ve başlatılabilecek liste döndü |
+| MCP `start_if_needed` + `local_llm_stop` | Kapalı model 28 sn'de başlatılıp cevap alındı, sonra durduruldu |
+
+| opencode (Başlat → PC1'de pencere) | Model hazır olunca "OpenCode" penceresi açıldı; `opencode run` ile yerel model `ask_claude` aracını çağırıp Claude'un cevabını yazdı |
+| Goose (Başlat → PC1'de pencere) | Pencere açıldı; `goose run` ile yerel model `ask_claude` üzerinden Claude'a sordu |
+| Düşünme seviyesi sunucuda | "Kapalı" ile `--reasoning off`, "Düşük" ile `--reasoning-budget 1024` eklendi; sunucu sorunsuz açıldı |
+| Uygulama oturumları | ikiz'den açılanlar listelendi, opencode oturumu panelden silindi; kullanıcının kendi opencode oturumu silinmeye çalışılınca reddedildi |
+
+Bu turdaki tüm Claude testlerinin toplamı ~$0.002 (tahmini API fiyatı).
