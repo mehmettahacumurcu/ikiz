@@ -5,7 +5,27 @@
 const L = {
   tab: "sohbet", cat: {}, catAt: 0, chats: [], chatsAt: 0, cur: null, curPc: null, stream: null,
   filter: "all", q: "", sel: {}, catBusy: false,
+  harness: {}, hsess: [], open: null, // harness lists per PC, harness sessions, where/what "Başlat" opens
 };
+// "Başlat" opens the model in an outside harness (opencode, Goose...) on a PC, or in the panel's own chat
+function llmOpenPref() {
+  if (!L.open) {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem("ikiz-llm-open") || "null"); } catch { /* no storage */ }
+    // default: PC1 (where the user sits), else the PC serving this panel
+    L.open = { harness: saved?.harness || "opencode", pc: saved?.pc || (mach("PC1") ? "PC1" : llmSelf()?.name) };
+  }
+  if (!mach(L.open.pc)) L.open.pc = llmSelf()?.name;
+  return L.open;
+}
+function llmSaveOpenPref() { try { localStorage.setItem("ikiz-llm-open", JSON.stringify(L.open)); } catch { /* ignore */ } }
+
+async function llmLoadHarness() {
+  await Promise.all(S.machines.map(async (m) => {
+    if (L.harness[m.name]) return;
+    try { L.harness[m.name] = await api(m, "/api/llm/harness", { timeout: 8000 }); } catch { /* old agent / offline */ }
+  }));
+}
 const GBy = 1024 ** 3;
 const llmSelf = () => S.machines.find((m) => m.self) || S.machines[0];
 const llmOn = (m) => S.online[m.name] !== false && S.llm[m.name];
@@ -30,6 +50,16 @@ async function llmLoadChats() {
   }));
   L.chats = lists.flat().sort((a, b) => b.updated - a.updated);
   L.chatsAt = Date.now();
+  // the harnesses' own sessions (their CLIs list them; slower, so not waited for; each PC shows up when it answers)
+  L.hsessBy = L.hsessBy || {};
+  for (const m of S.machines) {
+    if (S.online[m.name] === false) continue;
+    api(m, "/api/llm/harness/sessions", { timeout: 20000 }).then((l) => {
+      L.hsessBy[m.name] = l.map((s) => ({ ...s, pc: m.name }));
+      L.hsess = Object.values(L.hsessBy).flat().sort((a, b) => b.updated - a.updated);
+      llmRenderList();
+    }, () => {});
+  }
 }
 
 // one list of catalog models (same ids on every PC) + the per-PC custom ones
@@ -201,10 +231,21 @@ function llmRenderModels() {
     body.innerHTML = `<div class="llm-filter row">
         ${FILTERS.map(([k, t]) => `<button class="pchip ${L.filter === k ? "on" : ""}" data-f="${k}">${t}</button>`).join("")}
         <span class="spacer"></span><input id="llm-q" placeholder="Model ara…" value="${esc(L.q)}">
+      </div>
+      <div class="llm-open row card">
+        <span class="small">Başlat'a basınca sohbet</span>
+        <select id="llm-open-h" title="Model hazır olunca hangi uygulama açılsın"></select>
+        <span class="small">ile</span>
+        <select id="llm-open-pc" title="Uygulama hangi PC'de açılsın">${S.machines.map((m) => `<option>${esc(m.name)}</option>`).join("")}</select>
+        <span class="small">PC'sinde açılsın</span><span class="faint small" id="llm-open-hint"></span>
       </div><div class="llm-cat"></div>`;
     $$("[data-f]", body).forEach((b) => (b.onclick = () => { L.filter = b.dataset.f; body.innerHTML = ""; llmRenderModels(); }));
     $("#llm-q").oninput = (e) => { L.q = e.target.value; llmRenderModels(); };
+    $("#llm-open-h").onchange = (e) => { llmOpenPref().harness = e.target.value; llmSaveOpenPref(); llmRenderOpenBar(); };
+    $("#llm-open-pc").onchange = (e) => { llmOpenPref().pc = e.target.value; llmSaveOpenPref(); llmRenderOpenBar(); };
+    llmLoadHarness().then(llmRenderOpenBar);
   }
+  llmRenderOpenBar();
   let models = llmModels();
   if (!models.length) { $(".llm-cat", body).innerHTML = `<div class="empty">Katalog yükleniyor…</div>`; return; }
   const q = L.q.trim().toLowerCase();
@@ -220,11 +261,35 @@ function llmRenderModels() {
   const cat = $(".llm-cat", body);
   if (cat.dataset.html === html) return;
   // keep the user's context choices across re-renders
-  $$("select.ctxsel", cat).forEach((s) => (L.sel[s.dataset.k] = s.value));
+  $$("select.ctxsel, select.thsel", cat).forEach((s) => (L.sel[s.dataset.k] = s.value));
   cat.dataset.html = html;
   cat.innerHTML = html;
-  $$("select.ctxsel", cat).forEach((s) => { if (L.sel[s.dataset.k]) s.value = L.sel[s.dataset.k]; s.onchange = () => (L.sel[s.dataset.k] = s.value); });
+  $$("select.ctxsel, select.thsel", cat).forEach((s) => { if (L.sel[s.dataset.k]) s.value = L.sel[s.dataset.k]; s.onchange = () => (L.sel[s.dataset.k] = s.value); });
   $$("[data-do]", cat).forEach((b) => (b.onclick = () => llmModelAct(b.dataset.do, b.dataset.id, b.dataset.p)));
+}
+
+function llmRenderOpenBar() {
+  const hs = $("#llm-open-h"); if (!hs) return;
+  const pref = llmOpenPref();
+  const list = L.harness[pref.pc]?.harnesses || [];
+  const opts = list.filter((h) => h.launchable).map((h) => `<option value="${h.id}" ${h.installed ? "" : "disabled"}>${esc(h.name)}${h.installed ? "" : " (kurulu değil)"}</option>`).join("")
+    + `<option value="panel">ikiz paneli (yedek)</option>`;
+  if (hs.dataset.h !== opts) { hs.dataset.h = opts; hs.innerHTML = opts; }
+  const ok = pref.harness === "panel" || list.some((h) => h.id === pref.harness && h.installed);
+  if (!ok && list.length) { pref.harness = list.find((h) => h.launchable && h.installed)?.id || "panel"; }
+  hs.value = pref.harness;
+  $("#llm-open-pc").value = pref.pc;
+  const h = list.find((x) => x.id === pref.harness);
+  $("#llm-open-hint").textContent = pref.harness === "panel" ? "· sohbet ikiz'in Sohbet sekmesinde" : h ? `· ${h.about}` : "";
+}
+
+// thinking levels a model supports (its mechanism decides whether "off" exists)
+function llmThinkOptions(x) {
+  const kind = x?.thinking?.type || "none";
+  if (kind === "none") return [];
+  let lv = thinkLevels();
+  if (kind === "effort" && !x.thinking.map?.off) lv = lv.filter((l) => l.id !== "off");
+  return lv;
 }
 
 function llmCtxChoices(x, p) {
@@ -267,11 +332,16 @@ function llmProfileRow(x, p) {
   } else if (s.loc?.state === "ready") {
     state = `<span class="ok small">${esc(p.host)}'de indirilmiş</span>`;
     if (s.running) {
-      state = `<span class="ok small">${s.sv.healthy ? "çalışıyor" : "yükleniyor…"} · ${kctx(s.sv.ctx)}</span>`;
-      acts = `<button class="primary sm" data-do="chat" data-id="${esc(x.id)}" data-p="${esc(p.id)}">Sohbet</button>
+      const thl = llmThinkOptions(x).find((l) => l.id === s.sv.thinking);
+      state = `<span class="ok small">${s.sv.healthy ? "çalışıyor" : "yükleniyor…"} · ${kctx(s.sv.ctx)}${thl ? ` · düşünme: ${esc(thl.label)}` : ""}</span>`;
+      const hn = (L.harness[llmOpenPref().pc]?.harnesses || []).find((h) => h.id === llmOpenPref().harness)?.name;
+      acts = `${hn ? `<button class="primary sm" data-do="open" data-id="${esc(x.id)}" data-p="${esc(p.id)}" title="${esc(llmOpenPref().pc)} PC'sinde aç">${esc(hn)} aç</button>` : ""}
+        <button class="${hn ? "" : "primary "}sm" data-do="chat" data-id="${esc(x.id)}" data-p="${esc(p.id)}">Panelde sohbet</button>
         <button class="danger sm" data-do="stop" data-id="${esc(x.id)}" data-p="${esc(p.id)}">Durdur</button>`;
     } else {
-      acts = `<select class="ctxsel" data-k="${esc(k)}" title="Context window">${ctxs.map((c) => `<option value="${c}" ${c === def ? "selected" : ""}>${kctx(c)} context</option>`).join("")}</select>
+      const thl = llmThinkOptions(x), thDef = x.thinking?.default;
+      acts = `${thl.length ? `<select class="thsel" data-k="th|${esc(k)}" title="Düşünme seviyesi (sunucu bununla başlar)">${thl.map((l) => `<option value="${l.id}" ${l.id === thDef ? "selected" : ""}>düşünme: ${esc(l.label)}</option>`).join("")}</select>` : ""}
+        <select class="ctxsel" data-k="${esc(k)}" title="Context window">${ctxs.map((c) => `<option value="${c}" ${c === def ? "selected" : ""}>${kctx(c)} context</option>`).join("")}</select>
         <button class="primary sm" data-do="start" data-id="${esc(x.id)}" data-p="${esc(p.id)}">Başlat</button>`;
     }
   } else {
@@ -303,7 +373,9 @@ async function llmModelAct(act, id, pid) {
       await post(m, "/api/llm/models/delete", { model_id: id });
       await llmLoadCatalogs(true);
     } else if (act === "start") {
-      await llmStart(x, p, +(L.sel[`${id}|${pid}`] || p.ctx_default || 0));
+      await llmStart(x, p, +(L.sel[`${id}|${pid}`] || p.ctx_default || 0), L.sel[`th|${id}|${pid}`] || x.thinking?.default || null);
+    } else if (act === "open") {
+      await llmOpenHarness(id, p.host);
     } else if (act === "stop") {
       await post(m, "/api/llm/stop");
     } else if (act === "chat") {
@@ -313,7 +385,7 @@ async function llmModelAct(act, id, pid) {
   pollView();
 }
 
-async function llmStart(x, p, ctx) {
+async function llmStart(x, p, ctx, thinking) {
   const m = mach(p.host);
   // one model per PC; a PC lending its GPU can't run its own model either
   for (const r of llmRunning()) {
@@ -326,9 +398,34 @@ async function llmStart(x, p, ctx) {
     const st = S.llm[n];
     if (st?.rpc?.running && st.rpc.used_by && st.rpc.used_by !== p.host) throw new Error(`${n}'in GPU'su ${st.rpc.used_by} tarafından kullanılıyor`);
   }
-  toast("Model başlatılıyor", `${x.name} · ${p.label} · ${kctx(ctx)} context`, "info", m);
-  S.llm[p.host] = { ...S.llm[p.host], server: await post(m, "/api/llm/start", { model_id: x.id, profile_id: p.id, ctx }) };
-  llmOpenNewChat({ pc: p.host, model_id: x.id });
+  const pref = llmOpenPref();
+  const where = pref.harness === "panel" ? "" : ` · hazır olunca ${pref.pc}'de ${pref.harness} açılacak`;
+  toast("Model başlatılıyor", `${x.name} · ${p.label} · ${kctx(ctx)} context${where}`, "info", m);
+  S.llm[p.host] = { ...S.llm[p.host], server: await post(m, "/api/llm/start", { model_id: x.id, profile_id: p.id, ctx, thinking }) };
+  if (pref.harness === "panel") return llmOpenNewChat({ pc: p.host, model_id: x.id });
+  pollView();
+  // wait until the model answers, then open the harness pointed at it
+  const deadline = Date.now() + 8 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await sleep(2500);
+    let sv;
+    try { sv = (await api(m, "/api/llm", { timeout: 8000 })).server; } catch { continue; }
+    S.llm[p.host] = { ...S.llm[p.host], server: sv };
+    if (!sv.running || sv.model_id !== x.id) return toast("Model açılamadı", sv.error || "llama-server kapandı (Kurulum → Kayıtlar)", "error", m);
+    if (sv.healthy) return llmOpenHarness(x.id, p.host);
+  }
+  toast("Model hâlâ yükleniyor", "Hazır olunca Modeller'den 'aç' düğmesine bas", "warn", m);
+}
+
+async function llmOpenHarness(modelId, modelPc, session) {
+  const pref = llmOpenPref();
+  const hm = mach(pref.pc), sv = S.llm[modelPc]?.server;
+  if (pref.harness === "panel") return llmOpenNewChat({ pc: modelPc, model_id: modelId });
+  if (!sv?.running) throw new Error(`${modelPc}'de çalışan model yok`);
+  try {
+    const r = await post(hm, "/api/llm/harness/launch", { harness: pref.harness, pc: modelPc, port: sv.port, model_id: modelId, ctx: sv.ctx, session });
+    toast(`${r.harness} açıldı`, `${pref.pc} PC'sinde yeni pencere · ${r.model}`, "success", hm);
+  } catch (e) { toast("Sohbet uygulaması açılamadı", e.message, "error", hm); }
 }
 
 /* ---------- Sohbet ---------- */
@@ -466,8 +563,38 @@ function llmRenderList() {
         <button class="ghost sm llm-del" title="Sohbeti sil">✕</button></div>
       <div class="row small faint">${S.machines.length > 1 ? badge(mach(c.pc) || { name: c.pc, cls: "" }) : ""}<span>${esc(c.model || "")}</span>
         <span class="spacer"></span><span>${ago(c.updated)}</span></div></a>`).join("")
-    : `<div class="empty">${L.chats.length ? "Eşleşen sohbet yok" : "Henüz sohbet yok"}</div>`;
-  $$(".crow", el).forEach((a) => {
+    : `<div class="empty">${L.chats.length ? "Eşleşen sohbet yok" : "Henüz panel sohbeti yok"}</div>`;
+  const hs = L.hsess.filter((s) => !q || (s.title || "").toLowerCase().includes(q));
+  if (hs.length) {
+    el.innerHTML += `<div class="llm-list-h">Sohbet uygulamalarındaki oturumlar</div>` + hs.map((s) => `<a class="crow hrow" data-h="${esc(s.harness)}" data-id="${esc(s.id)}" data-pc="${esc(s.pc)}">
+      <div class="row"><span class="ctitle">${esc(s.title)}</span><span class="spacer"></span>
+        <button class="ghost sm llm-del" title="Oturumu sil">✕</button></div>
+      <div class="row small faint"><span class="chip">${esc(s.harness)}</span>${S.machines.length > 1 ? badge(mach(s.pc) || { name: s.pc, cls: "" }) : ""}
+        <span class="spacer"></span><span>${ago(s.updated)}</span></div></a>`).join("");
+  }
+  $$(".crow.hrow", el).forEach((a) => {
+    a.onclick = async (e) => {
+      const s = L.hsess.find((x) => x.id === a.dataset.id);
+      if (e.target.closest(".llm-del")) {
+        e.stopPropagation();
+        if (!confirm(`${s.harness} oturumu "${s.title}" silinsin mi? Geri alınamaz.`)) return;
+        let r;
+        try { r = await api(mach(s.pc), `/api/llm/harness/sessions/${encodeURIComponent(s.harness)}/${encodeURIComponent(s.id)}`, { method: "DELETE" }); }
+        catch (err) { return toast("Oturum", err.message, "error"); }
+        if (r?.confirm_in_window) return toast("Onay bekleniyor", `${s.pc} PC'sinde açılan ${s.harness} penceresinde silmeyi onayla; liste birazdan yenilenir.`, "warn", mach(s.pc));
+        L.hsess = L.hsess.filter((x) => x.id !== s.id);
+        if (L.hsessBy?.[s.pc]) L.hsessBy[s.pc] = L.hsessBy[s.pc].filter((x) => x.id !== s.id);
+        return llmRenderList();
+      }
+      const t = llmTargetInfo();
+      if (!t?.healthy) return toast("Oturum", "Bu oturumu sürdürmek için önce bir model başlat", "warn");
+      try {
+        const r = await post(mach(s.pc), "/api/llm/harness/launch", { harness: s.harness, pc: t.pc, port: t.port, model_id: t.model_id, ctx: t.ctx, session: s.id });
+        toast(`${r.harness} açıldı`, `${s.pc} PC'sinde · ${r.model} · oturum: ${s.title}`, "success", mach(s.pc));
+      } catch (err) { toast("Oturum açılamadı", err.message, "error"); }
+    };
+  });
+  $$(".crow:not(.hrow)", el).forEach((a) => {
     a.onclick = (e) => { if (!e.target.closest(".llm-del")) llmOpenChat(a.dataset.pc, a.dataset.id); };
     $(".llm-del", a).onclick = async (e) => {
       e.stopPropagation();

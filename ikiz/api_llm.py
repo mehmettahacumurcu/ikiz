@@ -127,7 +127,8 @@ async def start(body: dict):
             raise ConnectionError(f"{name} GPU paylaşımı ({host}:{port}) açılmadı")
         hosts.append(f"{host}:{port}")
         peers.append(name)
-    return await asyncio.to_thread(llm.start_server, m["id"], prof["id"], body.get("ctx"), hosts, peers)
+    return await asyncio.to_thread(llm.start_server, m["id"], prof["id"], body.get("ctx"), hosts, peers,
+                                   body.get("thinking"))
 
 
 @router.post("/stop")
@@ -219,3 +220,47 @@ async def claude_info():
     from . import llm_claude
     ok, why = await asyncio.to_thread(llm_claude.available)
     return {"available": ok, "reason": why, "models": await asyncio.to_thread(llm_claude.models) if ok else []}
+
+
+# ---- harnesses: outside chat apps opened on this PC for a running model -----
+
+@router.get("/harness")
+async def harness_list():
+    from . import harness
+    return await asyncio.to_thread(harness.available)
+
+
+@router.post("/harness/launch")
+async def harness_launch(body: dict):
+    """body: harness, pc (where the model runs), port, model_id, ctx, session (resume a harness session)."""
+    from . import harness
+    r = await asyncio.to_thread(harness.launch, body["harness"], body.get("pc"), body.get("port"), body["model_id"],
+                                body.get("ctx"), body.get("session"))
+    bus.emit("llm", f"{r['harness']} açıldı", f"{r['model']} · {r['endpoint']}")
+    return r
+
+
+@router.get("/harness/sessions")
+async def harness_sessions():
+    from . import harness
+    return await asyncio.to_thread(harness.sessions)
+
+
+@router.delete("/harness/sessions/{hid}/{sid}")
+async def harness_session_delete(hid: str, sid: str):
+    from . import harness
+    return await asyncio.to_thread(harness.delete_session, hid, sid)
+
+
+@router.post("/ask-claude")
+async def ask_claude(body: dict):
+    """For a harness' ask_claude tool (mcp_local.py): one question to Claude, no conversation of our own."""
+    from . import llm_claude
+    q = (body.get("question") or "").strip()
+    if not q:
+        raise ValueError("Soru boş")
+    ctx = (body.get("context") or "").strip()
+    prompt = (f"Ek bağlam:\n{ctx}\n\n---\n" if ctx else "") + f"Yerel modelin sana sorusu:\n{q}"
+    r = await llm_claude.ask(prompt, model=body.get("claude_model") or CFG["llm"].get("claude_model") or "sonnet")
+    bus.emit("llm", "Yerel model Claude'a danıştı", q[:200])
+    return r

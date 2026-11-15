@@ -33,11 +33,33 @@ sürücüdeki `\llm\models` ve `\llm-*` klasörlerinde de aranır (ör. PC2'deki
 ama katalogda olmayan `.gguf` dosyaları "diskte bulundu" etiketiyle listelenir.
 - **İndir:** Hugging Face'ten o profilin ana PC'sine (`<sürücü>:\llm\models`) indirir. Önce boyutu ve boş alanı
   sorar. 6 paralel parçayla iner; iptal edilirse kaldığı yerden devam eder.
-- **Başlat:** Context boyutunu seç, Başlat'a bas. Profil PC1+PC2 ise ikiz önce PC2'de GPU paylaşımını
-  (`ggml-rpc-server`) açar, sonra PC1'de modeli başlatır, ardından sohbet ekranına geçer. Model
-  durdurulunca PC2'deki paylaşım da kapanır. Her PC'de aynı anda tek model çalışır; GPU'sunu paylaşan bir PC
-  kendi modelini çalıştıramaz.
+- **Başlat:** Düşünme seviyesini ve context boyutunu seç, Başlat'a bas. Profil PC1+PC2 ise ikiz önce PC2'de
+  GPU paylaşımını (`ggml-rpc-server`) açar, sonra PC1'de modeli başlatır. Model hazır olunca, üstteki
+  "Başlat'a basınca sohbet … ile … PC'sinde açılsın" seçimine göre sohbet uygulaması yeni bir pencerede açılır
+  (bkz. aşağıda "Sohbet uygulaması"). Panelin kendi sohbeti yedek seçenek olarak duruyor. Model durdurulunca
+  PC2'deki paylaşım da kapanır. Her PC'de aynı anda tek model çalışır; GPU'sunu paylaşan bir PC kendi modelini
+  çalıştıramaz.
+- Düşünme seviyesi sunucu başlatılırken uygulanır, bu yüzden her uygulamada geçerlidir:
+  - Qwen3.5/3.6/Gemma'da "Kapalı" → `--reasoning off`, diğer seviyeler → `--reasoning-budget 1024/4096/sınırsız`.
+  - Qwen3.8 ve gpt-oss'ta → `--chat-template-kwargs {"reasoning_effort": …}`.
 - **Sil:** Model dosyalarını o PC'den kalıcı olarak siler (onay ister).
+
+**Sohbet uygulaması (harness):** Desteklenenler opencode ve Goose; ikisi de PC1'de `C:\llm\apps` altında kurulu.
+- **Hangi PC'de:** Uygulama seçilen PC'de açılır (varsayılan PC1). Model başka bir PC'de çalışıyorsa uygulama o
+  PC'nin llama-server'ına bağlanır.
+- **Kullanıcının kendi ayarları korunur:**
+  - opencode'a ikiz'in ayrı config dosyası verilir (`OPENCODE_CONFIG`; sağlayıcı `ikiz/<model>`).
+  - Goose komut satırı ve ortam değişkenleriyle açılır.
+  - Uygulamalar `~\llm-sohbet` klasöründe çalışır.
+- **Claude'a danışma:** Her uygulamaya küçük bir MCP sunucusu (`ikiz/mcp_local.py`) eklenir. Yerel model
+  `ask_claude` aracıyla ikiz üzerinden Claude'a danışabilir. Token komut satırında görünmez; config.json'dan okunur.
+- **Oturumlar:** Sohbet sekmesinde "Sohbet uygulamalarındaki oturumlar" başlığı altında listelenir. Yalnızca
+  ikiz'den açılmış oturumlar gösterilir; kullanıcının bu uygulamalardaki başka oturumlarına dokunulmaz.
+  - Tıklamak oturumu çalışan modelle yeniden açar.
+  - ✕: opencode oturumu doğrudan silinir. Goose onay istediği için küçük bir Goose penceresi açılır; silme
+    orada Enter ile onaylanır.
+- **pi ve Hermes Agent:** Listede "kurulu değil" olarak görünür. Seçilirlerse kurulumları ve ikiz'den
+  başlatmaları ayrıca eklenecek.
 
 **Sohbet:** Soldaki liste tüm PC'lerdeki yerel LLM sohbetlerini gösterir; aranabilir, açılabilir ve ✕ ile
 silinebilir. Cevaplar akışlı gelir. Düşünme metni cevaptan ayrı, katlanabilir bir bölümde görünür.
@@ -137,5 +159,10 @@ istenen an keser. Her mesaj tamamlanınca kaydedilir ve tartışma geçmişte no
 | Tartışma (1 tur, roller verilerek) | İki mesaj akışlı geldi ve kaydedildi; 2 turluk denemede Durdur çalıştı |
 | MCP `local_llm_status` / `local_llm_ask` | Cevap geldi, `chat_id` ile ikinci soru önceki cevabı hatırladı; model yokken `ok:false` ve başlatılabilecek liste döndü |
 | MCP `start_if_needed` + `local_llm_stop` | Kapalı model 28 sn'de başlatılıp cevap alındı, sonra durduruldu |
+
+| opencode (Başlat → PC1'de pencere) | Model hazır olunca "OpenCode" penceresi açıldı; `opencode run` ile yerel model `ask_claude` aracını çağırıp Claude'un cevabını yazdı |
+| Goose (Başlat → PC1'de pencere) | Pencere açıldı; `goose run` ile yerel model `ask_claude` üzerinden Claude'a sordu |
+| Düşünme seviyesi sunucuda | "Kapalı" ile `--reasoning off`, "Düşük" ile `--reasoning-budget 1024` eklendi; sunucu sorunsuz açıldı |
+| Uygulama oturumları | ikiz'den açılanlar listelendi, opencode oturumu panelden silindi; kullanıcının kendi opencode oturumu silinmeye çalışılınca reddedildi |
 
 Bu turdaki tüm Claude testlerinin toplamı ~$0.002 (tahmini API fiyatı).

@@ -380,7 +380,25 @@ def rpc_info():
             "devices": CFG["llm"].get("rpc_devices", "CUDA0,CPU"), "used_by": procs.get("rpc", {}).get("used_by")}
 
 
-def _args_for(m, p, ctx, path, rpc_hosts):
+THINK_BUDGET = {"off": 0, "low": 1024, "medium": 4096, "high": -1}
+
+
+def thinking_args(m, level):
+    """Server-side default for the thinking level, so any client (a harness too) gets it; a request's own
+    chat_template_kwargs still override it (the panel chat sends them)."""
+    th = m.get("thinking") or {}
+    kind = th.get("type", "none")
+    if not level or kind == "none":
+        return {}
+    if kind == "effort":
+        eff = (th.get("map") or {}).get(level, level)
+        return {"chat-template-kwargs": json.dumps({th.get("kwarg", "reasoning_effort"): eff})}
+    if kind == "toggle" and level == "off":
+        return {"reasoning": "off"}
+    return {"reasoning-budget": THINK_BUDGET.get(level, -1)}
+
+
+def _args_for(m, p, ctx, path, rpc_hosts, thinking=None):
     tiers = sorted(p.get("tiers") or [{"max": p.get("ctx_max") or ctx, "args": {}}], key=lambda t: t["max"])
     tier = next((t for t in tiers if t["max"] >= ctx), tiers[-1])
     opts = {"flash-attn": "on", "threads": threads(), "parallel": 1, "cache-reuse": 256,
@@ -388,6 +406,7 @@ def _args_for(m, p, ctx, path, rpc_hosts):
     opts.update(catalog_data().get("server_defaults") or {})
     opts.update(m.get("server_args") or {})
     opts.update(tier.get("args") or {})
+    opts.update(thinking_args(m, thinking))
     args = [str(server_exe()), "-m", path, "--host", "0.0.0.0", "--port", str(CFG["llm"]["server_port"]),
             "-c", str(ctx), "--alias", m["id"], "--jinja"]
     if rpc_hosts:
@@ -399,7 +418,7 @@ def _args_for(m, p, ctx, path, rpc_hosts):
     return args
 
 
-def start_server(model_id, profile_id, ctx, rpc_hosts=(), rpc_peers=()):
+def start_server(model_id, profile_id, ctx, rpc_hosts=(), rpc_peers=(), thinking=None):
     exe = server_exe()
     if not exe:
         raise FileNotFoundError("llama-server.exe yok: önce bu PC'ye llama.cpp kur")
@@ -422,10 +441,10 @@ def start_server(model_id, profile_id, ctx, rpc_hosts=(), rpc_peers=()):
     if code is not None and not _alive("server"):
         raise RuntimeError(f"{CFG['llm']['server_port']} portunda ikiz dışında bir llama-server çalışıyor "
                            "(ör. C:\\llm\\llm-baslat.ps1); önce onu kapat")
-    args = _args_for(m, p, ctx, loc["path"], rpc_hosts)
+    args = _args_for(m, p, ctx, loc["path"], rpc_hosts, thinking)
     _spawn("server", args, model_id=m["id"], model_name=m["name"], profile=p["id"], profile_label=p.get("label"),
-           ctx=ctx, rpc=list(rpc_peers))
-    CFG["llm"]["last"] = {"model": m["id"], "profile": p["id"], "ctx": ctx}
+           ctx=ctx, rpc=list(rpc_peers), thinking=thinking)
+    CFG["llm"]["last"] = {"model": m["id"], "profile": p["id"], "ctx": ctx, "thinking": thinking}
     save(CFG)
     bus.emit("llm", f"Model yükleniyor: {m['name']}", f"{p.get('label', p['id'])} · {ctx // 1024}k context")
     return server_info()
@@ -436,7 +455,7 @@ def server_info():
     running = _alive("server")
     code, _ = _probe(f"http://127.0.0.1:{CFG['llm']['server_port']}/health") if running else (None, None)
     info = {"running": running, "healthy": code == 200, "port": CFG["llm"]["server_port"]}
-    for k in ("model_id", "model_name", "profile", "profile_label", "ctx", "rpc", "started", "exit_code"):
+    for k in ("model_id", "model_name", "profile", "profile_label", "ctx", "rpc", "started", "exit_code", "thinking"):
         if k in e:
             info[k] = e[k]
     if not running and e.get("exit_code") is not None:
