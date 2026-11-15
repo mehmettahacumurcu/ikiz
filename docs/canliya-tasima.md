@@ -38,7 +38,8 @@ yapılır; betik ikisini birlikte yapar.
 
 1. **Ne zaman:** LLM oturumu bitip son hali birleştirme dalına alınıp doğrulandıktan sonra. Taşıma süresi PC başına
    ~1 dakika; aradaki birkaç dakikada PC1 ile PC2 farklı sürümde olur (ses köprüsü ve PC2'nin LLM kartı o arada
-   çalışmaz).
+   çalışmaz). **Mikrofon köprüsü iki PC de yeni sürüme geçene kadar kullanılmamalı.** Yeni ses kodu eski bir alıcıya
+   mikrofon göndermiyor, ama eski bir gönderici yeni alıcıya bağlanabilir.
 2. **PC2'ye kod nasıl gitsin:**
    - **Önerilen: git bundle.** PC1'de tek dosyalık bir git paketi üretilir, PC2'ye gönderilir, PC2 bunu `git fetch`
      ile alır. GitHub'a push gerekmez. Bundan sonra PC2 de gerçek bir git klonu gibi güncellenir.
@@ -58,7 +59,8 @@ yapılır; betik ikisini birlikte yapar.
 - **pip:** yalnızca `numpy` (ses motoru). `uv.lock`'ta Python 3.12 için `numpy==2.5.4`. Başka paket değişmedi.
   Betik bunu `uv pip install` ile mevcut venv'e ekler. Bu ekleme eski kodu etkilemez, yani geçişten önce yapılabilir.
   `uv sync` kullanılmıyor, çünkü PC2'deki uv 0.11.16, `uv.lock`'un yeni biçimini (revision 5) okuyamayabilir. Format
-  sonrası `kur.ps1` güncel uv'yi kurar.
+  sonrası `kur.ps1` güncel uv'yi kurar. Betik kullanılmazsa her PC'de `uv sync` (PC2'de önce `uv self update`)
+  ya da `kur.ps1` şart: numpy yoksa ses bölümü çalışmaz.
 - **Sanal ses sürücüsü:** Gerekmiyor (yukarıda karar 4).
 - **`tools\`:** git'e girmez (`.gitignore`). Sürümler `ikiz/tools_manifest.json` dosyasında sabit. Karar 5'e bak.
 - **config.json:** Elle değişiklik gerekmiyor.
