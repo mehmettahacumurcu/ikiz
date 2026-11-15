@@ -24,11 +24,6 @@ async def catalog():
     return await asyncio.to_thread(llm.catalog)
 
 
-@router.post("/install")
-async def install(body: dict | None = None):
-    return llm.install((body or {}).get("tag"))
-
-
 @router.post("/setup")
 async def setup(body: dict | None = None):
     """One click: pick the folder (<drive>:\\llm), create it, install llama.cpp if it is missing."""
@@ -42,9 +37,63 @@ async def setup(body: dict | None = None):
         CFG["llm"]["home"] = str(home)
     from .config import save
     save(CFG)
-    if not llm.server_exe() or body.get("update"):
-        llm.install(body.get("tag"))
-    return await asyncio.to_thread(llm.status)
+    # every pinned tool in <ikiz>/tools (llama.cpp and the chat harnesses), copied from this PC or another ikiz PC
+    # when possible, else downloaded
+    from . import toolbox
+    ids = body.get("tools") or ["llama", "opencode", "goose", "pi", "hermes"]
+    order = toolbox.install_many(ids)
+    return {**(await asyncio.to_thread(llm.status)), "installing": order}
+
+
+# ---- pinned tools in <ikiz>/tools (toolbox.py) ------------------------------
+
+@router.get("/tools")
+async def tools_status():
+    from . import toolbox
+    return await asyncio.to_thread(toolbox.status)
+
+
+@router.post("/tools/install")
+async def tools_install(body: dict):
+    from . import toolbox
+    return {"order": toolbox.install_many(body.get("ids") or [body["id"]])}
+
+
+@router.get("/tools/{tid}/files")
+async def tools_files(tid: str):
+    """For another ikiz PC copying this tool over the LAN."""
+    from . import toolbox
+    return await asyncio.to_thread(toolbox.files_of, tid)
+
+
+@router.get("/tools/{tid}/archive")
+async def tools_archive(tid: str):
+    """The tool folder as one uncompressed zip stream (fast LAN copy of many small files)."""
+    from . import toolbox
+    await asyncio.to_thread(toolbox.files_of, tid)  # 404 before the stream starts
+    return StreamingResponse(toolbox.archive(tid), media_type="application/zip")
+
+
+@router.get("/models/{model_id}/files")
+async def model_files(model_id: str):
+    """For another ikiz PC copying this model over the LAN."""
+    return await asyncio.to_thread(llm.model_files, model_id)
+
+
+@router.post("/models/restore")
+async def models_restore():
+    """Copies over the LAN every catalog model that has a profile on this PC, is missing here and is on another
+    PC (e.g. after this PC was reinstalled)."""
+    started = []
+    for m in llm.catalog_data()["models"]:
+        if not any(p["host"].lower() == CFG["name"].lower() for p in m["profiles"]):
+            continue
+        if llm.local_state(m)["state"] == "ready":
+            continue
+        if await asyncio.to_thread(llm._lan_source, m):
+            llm.download(m["id"])
+            started.append(m["id"])
+    return {"started": started}
 
 
 @router.post("/download")
@@ -238,6 +287,12 @@ async def harness_launch(body: dict):
                                 body.get("ctx"), body.get("session"))
     bus.emit("llm", f"{r['harness']} açıldı", f"{r['model']} · {r['endpoint']}")
     return r
+
+
+@router.post("/harness/default")
+async def harness_default(body: dict):
+    from . import harness
+    return harness.set_default(body["harness"])
 
 
 @router.get("/harness/sessions")

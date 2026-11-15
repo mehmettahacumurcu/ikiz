@@ -44,22 +44,59 @@ ama katalogda olmayan `.gguf` dosyaları "diskte bulundu" etiketiyle listelenir.
   - Qwen3.8 ve gpt-oss'ta → `--chat-template-kwargs {"reasoning_effort": …}`.
 - **Sil:** Model dosyalarını o PC'den kalıcı olarak siler (onay ister).
 
-**Sohbet uygulaması (harness):** Desteklenenler opencode ve Goose; ikisi de PC1'de `C:\llm\apps` altında kurulu.
+**Sohbet uygulaması (harness):** Modeller sekmesinin üstünde "Başlat'a basınca sohbet [uygulama] ile [PC]
+PC'sinde açılsın" seçicisi var. Son seçim hem tarayıcıda hem o PC'nin ayarında hatırlanır.
+
+| Uygulama | Sürüm | Neden listede |
+|---|---|---|
+| opencode | 1.19.5 | Kullanıcı zaten kullanıyordu; düşünmeyi ayrı gösteriyor, MCP var, oturumları CLI'dan yönetilebiliyor. Kod işinde güçlü. |
+| Goose | 1.57.0 | Kullanıcı zaten kullanıyordu; MCP eklentileri temel tasarımında, oturumları saklıyor. |
+| pi | 1.5.2 | Hızlı ve minimal; düşünme seviyeleri, MCP (`mcp.json`) ve dosya olarak saklanan oturumlar var. Kabuk aracı için Git Bash kullanıyor (PC1 ve PC2'de var). |
+| Hermes Agent | 0.19.0 | Kullanıcı istedi; genel asistan (hafıza, beceriler, MCP). Native Windows'ta çalıştı. `hermes-agent[mcp,cli]` ile kurulur; MCP eki olmadan `ask_claude` aracını göremiyor. 64k ve üstü context önerilir. |
+
+Listeye alınmayanlar:
+- Codex ve Gemini CLI: PC2'de kurulu, ama kendi bulut modellerine bağlılar.
+- LM Studio ve Ollama: kendi motorları var; ikiz'in llama.cpp, RPC ve preset düzenine bağlanmıyorlar.
+
 - **Hangi PC'de:** Uygulama seçilen PC'de açılır (varsayılan PC1). Model başka bir PC'de çalışıyorsa uygulama o
   PC'nin llama-server'ına bağlanır.
-- **Kullanıcının kendi ayarları korunur:**
-  - opencode'a ikiz'in ayrı config dosyası verilir (`OPENCODE_CONFIG`; sağlayıcı `ikiz/<model>`).
-  - Goose komut satırı ve ortam değişkenleriyle açılır.
-  - Uygulamalar `~\llm-sohbet` klasöründe çalışır.
+- **Kullanıcının kendi kurulumlarına dokunulmaz:** Bütün uygulamalar ikiz'in `tools\<id>` klasöründen çalışır.
+  Ayarları ve oturumları `tools\<id>\home` altında durur; bunu ortam değişkenleri sağlar:
+  - opencode: `XDG_*_HOME`
+  - Goose: `GOOSE_PATH_ROOT`
+  - pi: `PI_CODING_AGENT_DIR`
+  - Hermes: `HERMES_HOME`
+
+  Bu yüzden kullanıcının `C:\llm\apps` altındaki ve profilindeki ayarları değişmez. Uygulamalar `~\llm-sohbet`
+  klasöründe açılır.
 - **Claude'a danışma:** Her uygulamaya küçük bir MCP sunucusu (`ikiz/mcp_local.py`) eklenir. Yerel model
   `ask_claude` aracıyla ikiz üzerinden Claude'a danışabilir. Token komut satırında görünmez; config.json'dan okunur.
-- **Oturumlar:** Sohbet sekmesinde "Sohbet uygulamalarındaki oturumlar" başlığı altında listelenir. Yalnızca
-  ikiz'den açılmış oturumlar gösterilir; kullanıcının bu uygulamalardaki başka oturumlarına dokunulmaz.
-  - Tıklamak oturumu çalışan modelle yeniden açar.
-  - ✕: opencode oturumu doğrudan silinir. Goose onay istediği için küçük bir Goose penceresi açılır; silme
-    orada Enter ile onaylanır.
-- **pi ve Hermes Agent:** Listede "kurulu değil" olarak görünür. Seçilirlerse kurulumları ve ikiz'den
-  başlatmaları ayrıca eklenecek.
+  Not: bu uygulamaların kabuk araçları olduğu için yerel model dosyaları okuyabilir. Testte, MCP'siz kurulan Hermes
+  aracı bulamayınca config dosyasını okuyup uç noktayı kendisi çağırdı. Bu, ajan uygulamalarının doğası.
+- **Oturumlar:** Sohbet sekmesinde "Sohbet uygulamalarındaki oturumlar" başlığı altında dört uygulamanın
+  oturumları listelenir. Tıklamak oturumu çalışan modelle yeniden açar. ✕ ile silme:
+  - opencode, pi ve Hermes'te doğrudan.
+  - Goose onay istediği için küçük bir Goose penceresi açılır; silme orada Enter ile onaylanır.
+
+## Araçlar: taşınabilir kurulum (tools klasörü)
+
+llama.cpp, dört sohbet uygulaması ve ihtiyaç duydukları Node.js ile uv, ikiz klasörünün içindeki `tools\`
+klasöründe yaşar. Bu klasör git'e girmez. Sürümler, indirme adresleri ve sha256 değerleri
+`ikiz/tools_manifest.json` dosyasında sabittir; repo'ya binary konmaz.
+- **Kurulum sırası:** Kurulum sekmesindeki "Kur" ya da "Hepsini kur" düğmesi her araç için sırayla şunları dener:
+  1. **Bu PC'deki aynı sürüm** (ör. `C:\llm\apps\opencode-cli`, `C:\llm\llama`): kopyalanır, kaynağa dokunulmaz.
+  2. **Ağdaki başka bir ikiz PC:** O PC'nin `tools\<id>` klasörü tek parça bir akışla çekilir.
+  3. **Resmi kaynak:** GitHub sürümleri, nodejs.org, npm, PyPI (uv ile). Zip dosyalarının sha256'sı doğrulanır.
+- **Hermes'in LAN kopyası:** Python ortamı kopyalandığı PC'nin klasör yolunu içerdiği için, kopyadan sonra uv ile
+  o PC'ye uyarlanır.
+- **Modeller:** Model indirirken de önce LAN'a bakılır. Başka bir PC'de varsa oradan kopyalanır (testte
+  ~72 MB/s; Hugging Face'te ~1.1 MB/s ölçülmüştü). "Bu PC'nin modellerini LAN'dan getir" düğmesi, bu PC'de
+  çalışacak profili olan ama burada eksik olan modelleri diğer PC'den çeker.
+- **Format sonrası (PC2):**
+  1. `kur.ps1` ile ikiz'i kur.
+  2. Panelde LLM → Kurulum → PC2 → "Hepsini kur". Testte PC2'deki 7 aracın tamamı PC1'den ~2 dakikada geldi.
+  3. "Bu PC'nin modellerini LAN'dan getir".
+- **Disk:** PC1'de `tools` ~1.8 GB. PC2'ye LAN'dan gelen kopyada uv önbelleği yok, ~1.6 GB.
 
 **Sohbet:** Soldaki liste tüm PC'lerdeki yerel LLM sohbetlerini gösterir; aranabilir, açılabilir ve ✕ ile
 silinebilir. Cevaplar akışlı gelir. Düşünme metni cevaptan ayrı, katlanabilir bir bölümde görünür.
@@ -116,7 +153,12 @@ Bu iş `claude/llm-bolumu-780a2e` dalında (`feat/uzak-gelistirme` tabanlı). Ta
    şu an iki PC'de de kapalı. LAPTOP gibi yeni bir PC'de açıksa Kurulum sekmesi uyarır.
 6. GPU paylaşımı (`ggml-rpc-server`) artık `0.0.0.0` yerine PC'nin LAN IP'sine bağlanıyor. İstersen güvenlik
    duvarında 50052'yi yalnız 192.168.1.100'e açabilirsin; bunu ikiz yapmaz.
-7. Test kalıntıları: PC2'de `D:\dev\ikiz-test-llm` klasörü silinebilir.
+7. Canlıya geçince her PC'de LLM → Kurulum → "Hepsini kur" bir kez çalıştırılmalı: araçlar `C:\ikiz\tools`
+   (PC2'de `D:\dev\ikiz\tools`) içine gelir. PC1'de bu işlem `C:\llm` kopyalarından, PC2'de PC1'den yapılır;
+   internetten bir şey inmez. Bu yapılana kadar ikiz eski `<sürücü>:\llm\llama` kurulumunu kullanmaya devam eder.
+8. Test kalıntıları:
+   - PC2'de `D:\dev\ikiz-test-llm` (araçlarla birlikte ~1.6 GB) silinebilir.
+   - PC1'de bu çalışma ağacının `tools` klasöründe (~1.8 GB) test araçları var; çalışma ağacıyla birlikte silinir.
 
 ## Yerel modeller ve Claude birlikte
 

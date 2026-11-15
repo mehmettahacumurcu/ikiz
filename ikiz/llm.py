@@ -1,22 +1,22 @@
 """Local LLMs on llama.cpp.
 
-- engine: finds an existing llama.cpp build (<drive>:\\llm\\llama, tools\\llama, llm.llama_dir) or installs the
-  official CUDA build from GitHub into <home>\\llama
+- engine: the pinned llama.cpp in <ikiz>\\tools\\llama (installed by toolbox.py), else llm.llama_dir, else an
+  existing <drive>:\\llm\\llama
 - catalog: model definitions live in llm_catalog.json (data only); this module adds what is on this PC's disks
-- downloads: Hugging Face files into <home>\\models, several ranges in parallel, resumable
+- downloads: into <home>\\models; copied from another ikiz PC over the LAN when one has the model, else from
+  Hugging Face (several ranges in parallel, resumable)
 - processes: one llama-server per PC (a catalog model + profile + context size) and ggml-rpc-server, which lends
   this PC's GPU/RAM to a model started on another PC
 
 <home> is llm.home in config, else the first <drive>:\\llm that already exists, else <emptiest drive>:\\llm.
 """
-import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
-import zipfile
 from pathlib import Path
 
 import httpx
@@ -32,7 +32,6 @@ CTX_STEPS = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
 GB = 1024**3
 
 procs = {}  # "server" / "rpc" -> {"pid", "args", "log", "started", ...extra}
-install_state = {"state": None, "detail": ""}
 downloads = {}  # model id -> {"state", "done", "total", "speed", "error", "file"}
 _lock = threading.Lock()
 
@@ -67,6 +66,11 @@ def home():
 
 
 def llama_dir():
+    """tools/llama (pinned, installed by toolbox) first; then an explicit llm.llama_dir; then <home>/llama."""
+    from . import toolbox
+    p = toolbox.path_of("llama")
+    if p:
+        return p.parent
     if CFG["llm"].get("llama_dir"):
         return Path(CFG["llm"]["llama_dir"])
     for d in (home() / "llama", TOOLS_DIR / "llama"):
@@ -473,6 +477,14 @@ def external_server():
     return {"port": CFG["llm"]["server_port"], "models": [x.get("id") for x in (data or {}).get("data", [])]}
 
 
+def _tools():
+    from . import toolbox
+    try:
+        return toolbox.status()["tools"]
+    except (OSError, ValueError):
+        return {}
+
+
 def sac_state():
     """Windows Smart App Control: "on" (blocks unsigned DLLs such as llama.cpp's), "evaluation" (may turn itself
     on later), "off" or None when unknown. Read-only."""
@@ -507,83 +519,13 @@ def status():
                    "sac_warning": warn},
         "home": str(home()), "disk": disk_free(downloads_dir()),
         "server": server_info(), "rpc": rpc_info(), "external": external_server(),
-        "install": install_state, "downloads": downloads,
+        "downloads": downloads, "tools": _tools(),
         "server_log": log_tail("server", 30), "rpc_log": log_tail("rpc", 20),
         "last": CFG["llm"].get("last"),
     }
 
 
-# ---- engine install: official CUDA build from github.com/ggml-org/llama.cpp ----
-
-def install(tag=None):
-    if install_state["state"] == "running":
-        return install_state
-    install_state.update(state="running", detail="Sürüm aranıyor", ts=time.time())
-    threading.Thread(target=_install, args=(tag,), daemon=True).start()
-    return install_state
-
-
-def _cuda_ver(name):
-    m = re.search(r"cuda-(\d+)\.(\d+)", name)
-    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
-
-
-def _driver_major():
-    try:
-        r = subprocess.run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], capture_output=True,
-                           text=True, timeout=15, creationflags=NO_WINDOW)
-        return int(r.stdout.strip().split(".")[0])
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return 0
-
-
-def _install(tag):
-    try:
-        with httpx.Client(timeout=60, follow_redirects=True) as c:
-            api = "https://api.github.com/repos/ggml-org/llama.cpp/releases"
-            if tag:
-                rel = c.get(f"{api}/tags/{tag}").raise_for_status().json()
-            else:
-                # "latest" is a v1.x marker release without binaries; the Windows zips live in the bNNNNN builds
-                rels = c.get(api, params={"per_page": 30}).raise_for_status().json()
-                rel = next((r for r in rels if re.fullmatch(r"b\d+", r["tag_name"]) and any(
-                    re.search(r"bin-win-cuda-[\d.]+-x64\.zip$", a["name"]) for a in r["assets"])), None)
-                if not rel:
-                    raise RuntimeError("Son sürümlerde CUDA Windows paketi bulunamadı")
-            assets = rel["assets"]
-            bins = [a for a in assets if re.search(r"bin-win-cuda-[\d.]+-x64\.zip$", a["name"])]
-            if not bins:
-                raise RuntimeError(f"{rel['tag_name']}: CUDA Windows paketi bulunamadı")
-            # CUDA 13 builds need an R580+ driver; older drivers get the 12.x build. CUDA 13.2 is known to
-            # produce garbage output, skip it when another build exists.
-            if _driver_major() < 580:
-                bins = [a for a in bins if _cuda_ver(a["name"])[0] < 13] or bins
-            bins = [a for a in bins if _cuda_ver(a["name"]) != (13, 2)] or bins
-            best = max(bins, key=lambda a: _cuda_ver(a["name"]))
-            ver = re.search(r"cuda-[\d.]+", best["name"]).group(0)
-            picks = [best] + [a for a in assets if a["name"].startswith("cudart-") and ver in a["name"]]
-            dest = home() / "llama"
-            if server_exe() and llama_dir() == dest:
-                dest = home() / f"llama-{rel['tag_name']}"  # never overwrite the build that may be running
-            dest.mkdir(parents=True, exist_ok=True)
-            for a in picks:
-                total, done, buf = a["size"], 0, io.BytesIO()
-                with c.stream("GET", a["browser_download_url"]) as r:
-                    r.raise_for_status()
-                    for chunk in r.iter_bytes(1 << 20):
-                        buf.write(chunk)
-                        done += len(chunk)
-                        install_state["detail"] = f"İndiriliyor: {a['name']} {done / 1e6:.0f}/{total / 1e6:.0f} MB"
-                install_state["detail"] = f"Açılıyor: {a['name']}"
-                zipfile.ZipFile(buf).extractall(dest)
-        flat = next(dest.rglob("llama-server.exe")).parent
-        CFG["llm"]["llama_dir"] = str(flat)
-        save(CFG)
-        install_state.update(state="done", detail=f"llama.cpp {rel['tag_name']} ({ver}) kuruldu: {flat}")
-        bus.emit("llm", "llama.cpp kuruldu", install_state["detail"], "success")
-    except Exception as e:  # noqa: BLE001 - shown in the panel
-        install_state.update(state="error", detail=f"Kurulamadı: {e}")
-        bus.emit("llm", "llama.cpp kurulamadı", str(e), "error")
+# engine install: toolbox.py (pinned llama.cpp in <ikiz>/tools/llama, copied from this PC / the LAN when possible)
 
 
 # ---- model downloads from Hugging Face ------------------------------------
@@ -618,11 +560,63 @@ def _hf_url(m, f):
     return f"https://huggingface.co/{f.get('repo') or m['repo']}/resolve/{f.get('rev', 'main')}/{f['path']}"
 
 
+def model_files(model_id):
+    """For a peer copying this model over the LAN: [{rel, size, src}] of its files on this PC."""
+    m = find_model(model_id)
+    files, out = _local_files(max_age=0), []
+    for f in m.get("files", []):
+        hit = files.get(_local_name(f).lower())
+        if not hit or not _size_ok(f, hit["size"]):
+            raise FileNotFoundError(f"{m['name']} bu PC'de tam değil")
+        out.append({"rel": _local_name(f), "size": hit["size"], "src": hit["path"]})
+    return {"model": m["id"], "files": out}
+
+
+def _lan_source(m):
+    """(peer, files) of another ikiz PC that has every file of model m, else None."""
+    for p in CFG["peers"]:
+        if not p.get("url"):
+            continue
+        try:
+            with httpx.Client(timeout=8) as c:
+                r = c.get(f"{p['url']}/api/llm/models/{m['id']}/files",
+                          headers={"Authorization": f"Bearer {p.get('token') or CFG['token']}", "X-Ikiz-Target": p["name"]})
+            if r.status_code == 200:
+                return p, r.json()["files"]
+        except (httpx.HTTPError, ValueError, KeyError):
+            continue
+    return None
+
+
 def _download(m):
+    from . import toolbox
     st = downloads[m["id"]]
     base = downloads_dir() / (m.get("folder") or "")
     base.mkdir(parents=True, exist_ok=True)
     try:
+        lan = _lan_source(m)
+        if lan:
+            # another PC has it: copy at LAN speed instead of downloading from Hugging Face
+            peer, files = lan
+            have = _local_files(max_age=0)
+            todo = [f for f in files if not (have.get(f["rel"].lower()) and have[f["rel"].lower()]["size"] == f["size"])]
+            st.update(source=f"LAN: {peer['name']}", total=sum(f["size"] for f in files),
+                      done=sum(f["size"] for f in files) - sum(f["size"] for f in todo))
+            tmp = base / ".ikiz-lan"
+            tmp.mkdir(exist_ok=True)
+            try:
+                toolbox.pull(peer, "", todo, tmp, st, src_key="src")
+            except BaseException:
+                shutil.rmtree(tmp, ignore_errors=True)
+                raise
+            for f in todo:
+                os.replace(tmp / f["rel"], base / f["rel"])
+            tmp.rmdir()
+            _scan["files"] = None
+            st.update(state="done", done=st["total"], speed=0)
+            bus.emit("llm", f"Model kopyalandı: {m['name']}", f"{peer['name']}'den LAN ile → {base}", "success")
+            return
+        st["source"] = "Hugging Face"
         have = _local_files(max_age=0)
         done_before = 0
         for f in m["files"]:

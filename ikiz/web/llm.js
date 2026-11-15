@@ -13,7 +13,7 @@ function llmOpenPref() {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem("ikiz-llm-open") || "null"); } catch { /* no storage */ }
     // default: PC1 (where the user sits), else the PC serving this panel
-    L.open = { harness: saved?.harness || "opencode", pc: saved?.pc || (mach("PC1") ? "PC1" : llmSelf()?.name) };
+    L.open = { harness: saved?.harness || "", pc: saved?.pc || (mach("PC1") ? "PC1" : llmSelf()?.name) };
   }
   if (!mach(L.open.pc)) L.open.pc = llmSelf()?.name;
   return L.open;
@@ -25,6 +25,8 @@ async function llmLoadHarness() {
     if (L.harness[m.name]) return;
     try { L.harness[m.name] = await api(m, "/api/llm/harness", { timeout: 8000 }); } catch { /* old agent / offline */ }
   }));
+  const pref = llmOpenPref();
+  if (!pref.harness) pref.harness = L.harness[pref.pc]?.default || "opencode"; // the last choice, kept by that PC
 }
 const GBy = 1024 ** 3;
 const llmSelf = () => S.machines.find((m) => m.self) || S.machines[0];
@@ -146,13 +148,29 @@ function llmRenderRunning() {
 }
 
 /* ---------- Kurulum ---------- */
+const TOOL_ORDER = ["llama", "opencode", "goose", "pi", "hermes", "node", "uv"];
+
+function llmToolRow(pc, t) {
+  const j = t.job || {};
+  let st;
+  if (j.state === "running") {
+    const pctv = j.total ? (j.done / j.total) * 100 : 0;
+    st = `<div class="llm-dl">${j.total ? bar(pctv) : ""}<span class="small">${esc(j.source || "")}${j.speed ? ` · ${j.speed} MB/s` : ""} · ${esc((j.detail || "").slice(0, 90))}</span></div>`;
+  } else if (t.ok) st = `<span class="ok small">kurulu · ${esc(t.version)}</span>${j.source && j.state === "done" ? `<span class="faint small"> · ${esc(j.source)}</span>` : ""}`;
+  else if (j.state === "error") st = `<span class="errtxt small" title="${esc(j.error || "")}">hata: ${esc((j.error || "").slice(0, 80))}</span>`;
+  else st = `<span class="faint small">${t.installed ? `eski sürüm (${esc(t.installed)})` : "kurulu değil"}${t.size ? ` · ~${Math.round(t.size / 1e6)} MB` : ""}</span>`;
+  const btn = t.ok ? "" : `<button class="sm" data-tool="${esc(t.id)}" ${j.state === "running" ? "disabled" : ""}>Kur</button>`;
+  return `<div class="llm-tool"><span>${esc(t.name)}</span><span class="small muted">${esc(t.version)}</span><span>${st}</span><span>${btn}</span></div>`;
+}
+
 function llmRenderSetup() {
   const body = $("#llm-body");
   const html = `<div class="grid2">${S.machines.map((m) => {
     const l = S.llm[m.name];
     if (!l || !S.online[m.name]) return offlineCard(m);
-    const e = l.engine, inst = l.install || {}, sv = l.server, rpc = l.rpc;
-    const running = inst.state === "running";
+    const e = l.engine, sv = l.server, rpc = l.rpc, tools = l.tools || {};
+    const busy = Object.values(tools).some((t) => t.job?.state === "running");
+    const missing = Object.values(tools).filter((t) => !t.ok).length;
     return `<div class="card ${m.cls} llm-pc" data-pc="${esc(m.name)}">
       <div class="pc-head"><span class="tag">${esc(m.name)}</span>
         <span class="sub">${e.installed ? `llama.cpp ${esc(e.version || "?")}` : "llama.cpp kurulu değil"}</span></div>
@@ -161,48 +179,58 @@ function llmRenderSetup() {
         (${esc((l.external.models || []).join(", ") || "model ?")}). ikiz bu PC'de model başlatmadan önce onu kapat.</span></div>` : ""}
       <div class="kv">
         <span>Motor</span><span class="mono">${esc(e.dir)}</span>
-        <span>Klasör</span><span class="mono">${esc(l.home)}</span>
         <span>Modeller</span><span class="mono">${esc(l.disk.path)} · ${l.disk.free_gb ?? "?"} GB boş</span>
         <span>Model sunucusu</span><span>${sv.running ? (sv.healthy ? `<b class="ok">hazır</b>` : "yükleniyor…") + ` · ${esc(sv.model_name || "")} · port ${sv.port}` : "kapalı"}</span>
         <span>GPU paylaşımı</span><span>${rpc.running ? `<b class="ok">açık</b> · port ${rpc.port}${rpc.used_by ? ` · ${esc(rpc.used_by)} kullanıyor` : ""}` : "kapalı"}</span>
       </div>
+      <h3>Araçlar <span class="faint small">(ikiz\\tools içinde, sürümü sabit)</span></h3>
+      <div class="llm-tools">${TOOL_ORDER.filter((id) => tools[id]).map((id) => llmToolRow(m.name, tools[id])).join("")}</div>
       <div class="row" style="margin-top:10px">
-        <button class="primary sm" data-act="setup" ${running ? "disabled" : ""}>${e.installed ? "Klasörleri hazırla" : "Tek tuşla kur (llama.cpp CUDA)"}</button>
-        ${e.installed ? `<button class="sm" data-act="update" ${running ? "disabled" : ""} title="GitHub'daki son resmi CUDA sürümünü ayrı bir klasöre kurar">Motoru güncelle</button>` : ""}
+        <button class="primary sm" data-act="setup" ${busy || !missing ? "disabled" : ""} title="Eksik araçları önce bu PC'deki ya da ağdaki başka bir ikiz PC'deki kopyadan, yoksa resmi kaynaktan kurar">${missing ? `Hepsini kur (${missing} eksik)` : "Hepsi kurulu"}</button>
+        <button class="sm" data-act="restore" title="Bu PC'de çalışacak modellerden başka bir PC'de olup burada olmayanları LAN'dan kopyalar">Bu PC'nin modellerini LAN'dan getir</button>
         <span class="spacer"></span>
         <button class="sm" data-act="rpc" ${!e.has_rpc || sv.running ? "disabled" : ""}>${rpc.running ? "Paylaşımı kapat" : "GPU'yu paylaş"}</button>
         ${sv.running ? `<button class="danger sm" data-act="stop">Modeli durdur</button>` : ""}
       </div>
-      ${inst.state ? `<div class="${inst.state === "error" ? "errtxt" : "faint"}" style="margin-top:8px">${esc(inst.detail)}</div>` : ""}
       ${sv.error ? `<div class="inline-err" style="margin-top:8px">${esc(sv.error)}</div>` : ""}
       <details><summary>Kayıtlar</summary><div class="log">${esc(l.server_log || "(llama-server kaydı yok)")}</div>
         <div class="log">${esc(l.rpc_log || "(rpc-server kaydı yok)")}</div></details>
     </div>`;
   }).join("")}</div>
-  <p class="faint">Tek tuşla kurulum: modeller ve llama.cpp için <code>&lt;sürücü&gt;:\\llm</code> klasörünü (varsa mevcut olanı) kullanır ve
-  GitHub'daki resmi llama.cpp CUDA paketini kurar. Var olan kurulum ezilmez. RPC ile birlikte çalışacak PC'lerde llama.cpp sürümü aynı olmalı.
-  Modelleri <b>Modeller</b> sekmesinden indir.</p>`;
+  <p class="faint">Araçlar ikiz klasörünün içindeki <code>tools</code> klasöründe yaşar; PATH'e ya da kullanıcı profiline bir şey kurulmaz,
+  sohbet uygulamalarının ayarları ve oturumları da oradadır. "Kur" önce bu PC'deki aynı sürümü (ör. <code>C:\\llm\\apps</code>), sonra ağdaki
+  başka bir ikiz PC'yi dener (1 Gbps), ikisi de yoksa resmi kaynaktan indirir. Sürümler <code>ikiz\\tools_manifest.json</code> içinde sabit.
+  Model indirirken de önce LAN'daki kopyaya bakılır.</p>`;
   if (body.dataset.html !== html) {
     const open = new Set($$(".llm-pc details[open]", body).map((d) => d.closest(".llm-pc").dataset.pc));
     body.dataset.html = html;
     body.innerHTML = html;
     $$(".llm-pc", body).forEach((c) => { if (open.has(c.dataset.pc)) $("details", c).open = true; });
     $$(".llm-pc [data-act]", body).forEach((b) => (b.onclick = () => llmSetupAct(b.closest(".llm-pc").dataset.pc, b.dataset.act)));
+    $$(".llm-pc [data-tool]", body).forEach((b) => (b.onclick = () => llmInstallTools(b.closest(".llm-pc").dataset.pc, [b.dataset.tool])));
   }
+}
+
+async function llmInstallTools(pc, ids) {
+  const m = mach(pc);
+  try {
+    const r = await post(m, "/api/llm/tools/install", { ids });
+    toast("Kurulum başladı", `${pc}: ${r.order.join(", ")}`, "info", m);
+    L.harness[pc] = null; // re-read installed harnesses afterwards
+  } catch (e) { toast("Kurulum", e.message, "error", m); }
+  pollView();
 }
 
 async function llmSetupAct(pc, act) {
   const m = mach(pc), l = S.llm[pc];
   try {
     if (act === "setup") {
-      // same build as the other PCs: RPC between different llama.cpp builds fails
-      const vers = S.machines.filter((o) => o !== m).map((o) => S.llm[o.name]?.engine?.version).filter((v) => /^b\d+$/.test(v || ""));
-      const tag = vers.sort((a, b) => vers.filter((v) => v === b).length - vers.filter((v) => v === a).length)[0];
-      if (!l.engine.installed && !confirm(`${pc}: llama.cpp ${tag || "son sürüm"} (resmi CUDA paketi, ~300-700 MB) GitHub'dan indirilip ${l.home}\\llama içine kurulacak${tag ? " (diğer PC'lerle aynı sürüm)" : ""}. Devam?`)) return;
-      S.llm[pc] = await post(m, "/api/llm/setup", tag ? { tag } : {});
-    } else if (act === "update") {
-      if (!confirm(`${pc}: llama.cpp'nin son sürümü (~300-700 MB) ayrı bir klasöre indirilecek. Diğer PC'lerle aynı sürüm olmazsa RPC çalışmaz. Devam?`)) return;
-      S.llm[pc] = await post(m, "/api/llm/setup", { update: true });
+      const r = await post(m, "/api/llm/setup", {});
+      toast("Kurulum başladı", `${pc}: ${(r.installing || []).join(", ")}`, "info", m);
+      L.harness[pc] = null;
+    } else if (act === "restore") {
+      const r = await post(m, "/api/llm/models/restore", {});
+      toast("Modeller", r.started.length ? `${pc}'ye LAN'dan kopyalanıyor: ${r.started.join(", ")}` : "LAN'dan getirilecek eksik model yok", r.started.length ? "info" : "warn", m);
     } else if (act === "rpc") {
       await post(m, `/api/llm/rpc/${l.rpc.running ? "stop" : "start"}`);
     } else if (act === "stop") {
@@ -237,11 +265,15 @@ function llmRenderModels() {
         <select id="llm-open-h" title="Model hazır olunca hangi uygulama açılsın"></select>
         <span class="small">ile</span>
         <select id="llm-open-pc" title="Uygulama hangi PC'de açılsın">${S.machines.map((m) => `<option>${esc(m.name)}</option>`).join("")}</select>
-        <span class="small">PC'sinde açılsın</span><span class="faint small" id="llm-open-hint"></span>
+        <span class="small">PC'sinde açılsın</span><span class="llm-open-hint" id="llm-open-hint"></span>
       </div><div class="llm-cat"></div>`;
     $$("[data-f]", body).forEach((b) => (b.onclick = () => { L.filter = b.dataset.f; body.innerHTML = ""; llmRenderModels(); }));
     $("#llm-q").oninput = (e) => { L.q = e.target.value; llmRenderModels(); };
-    $("#llm-open-h").onchange = (e) => { llmOpenPref().harness = e.target.value; llmSaveOpenPref(); llmRenderOpenBar(); };
+    $("#llm-open-h").onchange = (e) => {
+      const pref = llmOpenPref();
+      pref.harness = e.target.value; llmSaveOpenPref(); llmRenderOpenBar();
+      post(mach(pref.pc), "/api/llm/harness/default", { harness: pref.harness }).catch(() => {}); // remembered on the PC too
+    };
     $("#llm-open-pc").onchange = (e) => { llmOpenPref().pc = e.target.value; llmSaveOpenPref(); llmRenderOpenBar(); };
     llmLoadHarness().then(llmRenderOpenBar);
   }
@@ -272,15 +304,30 @@ function llmRenderOpenBar() {
   const hs = $("#llm-open-h"); if (!hs) return;
   const pref = llmOpenPref();
   const list = L.harness[pref.pc]?.harnesses || [];
-  const opts = list.filter((h) => h.launchable).map((h) => `<option value="${h.id}" ${h.installed ? "" : "disabled"}>${esc(h.name)}${h.installed ? "" : " (kurulu değil)"}</option>`).join("")
+  const tools = S.llm[pref.pc]?.tools || {};
+  const ready = (h) => (tools[h.id] ? tools[h.id].ok && (h.id !== "pi" || tools.node?.ok) : h.installed);
+  const opts = list.map((h) => `<option value="${h.id}">${esc(h.name)}${ready(h) ? "" : " (kurulu değil)"}</option>`).join("")
     + `<option value="panel">ikiz paneli (yedek)</option>`;
   if (hs.dataset.h !== opts) { hs.dataset.h = opts; hs.innerHTML = opts; }
-  const ok = pref.harness === "panel" || list.some((h) => h.id === pref.harness && h.installed);
-  if (!ok && list.length) { pref.harness = list.find((h) => h.launchable && h.installed)?.id || "panel"; }
+  if (list.length && pref.harness !== "panel" && !list.some((h) => h.id === pref.harness)) pref.harness = list[0].id;
   hs.value = pref.harness;
   $("#llm-open-pc").value = pref.pc;
   const h = list.find((x) => x.id === pref.harness);
-  $("#llm-open-hint").textContent = pref.harness === "panel" ? "· sohbet ikiz'in Sohbet sekmesinde" : h ? `· ${h.about}` : "";
+  const job = h && tools[h.id]?.job;
+  let hint = pref.harness === "panel" ? "sohbet ikiz'in Sohbet sekmesinde" : h ? h.about : "";
+  let btn = "";
+  if (h && !ready(h)) {
+    if (job?.state === "running") hint = `kuruluyor: ${job.source || ""} ${job.total ? Math.round((job.done / job.total) * 100) + "%" : ""} · ${job.detail || ""}`;
+    else btn = `<button class="primary sm" id="llm-open-install" title="Önce bu PC'deki ya da ağdaki kopya, yoksa resmi kaynak">${esc(h.name)}'i ${esc(pref.pc)}'ye kur</button>`;
+    if (job?.state === "error") hint = `kurulamadı: ${job.error || ""}`;
+  }
+  const el = $("#llm-open-hint");
+  const htmlHint = `${btn}<span class="faint small">· ${esc(hint)}</span>`;
+  if (el.dataset.h !== htmlHint) {
+    el.dataset.h = htmlHint; el.innerHTML = htmlHint;
+    const ib = $("#llm-open-install"); if (ib) ib.onclick = () => llmInstallTools(pref.pc, [h.id]);
+  }
+  if (job?.state === "done" && !h.installed) L.harness[pref.pc] = null, llmLoadHarness().then(llmRenderOpenBar);
 }
 
 // thinking levels a model supports (its mechanism decides whether "off" exists)
