@@ -128,8 +128,8 @@ def _thinking_params(model, level, budget):
         if level == "off":
             return {"chat_template_kwargs": {th.get("kwarg", "enable_thinking"): False}}, None, ""
         return {"chat_template_kwargs": {th.get("kwarg", "enable_thinking"): True}}, budget, ""
-    if kind == "effort":  # gpt-oss style: reasoning_effort low/medium/high
-        eff = {"off": "low"}.get(level, level)
+    if kind == "effort":  # reasoning_effort in the template: gpt-oss low/medium/high, Qwen3.8 none/low/medium/xhigh
+        eff = (th.get("map") or {"off": "low"}).get(level, level)
         return {"chat_template_kwargs": {th.get("kwarg", "reasoning_effort"): eff}, "reasoning_effort": eff}, None, ""
     if kind == "soft":  # /think and /no_think switches in the prompt
         return {}, (budget if level != "off" else None), (" /no_think" if level == "off" else " /think")
@@ -146,7 +146,10 @@ async def complete(messages, pc=None, port=None, model=None, settings=None):
     if suffix and msgs and msgs[-1]["role"] == "user":
         msgs[-1]["content"] += suffix
     body = {"messages": msgs, "stream": True, "stream_options": {"include_usage": True}, **extra}
-    samp = {**((model or {}).get("sampling") or {}), **(settings.get("sampling") or {})}
+    level = settings.get("thinking") or ((model or {}).get("thinking") or {}).get("default")
+    thinking_on = ((model or {}).get("thinking") or {}).get("type", "none") != "none" and level not in (None, "", "off")
+    base = (model or {}).get("sampling_think" if thinking_on else "sampling") or (model or {}).get("sampling") or {}
+    samp = {**base, **(settings.get("sampling") or {})}
     for k in ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "repeat_penalty"):
         if samp.get(k) is not None:
             body[k] = samp[k]

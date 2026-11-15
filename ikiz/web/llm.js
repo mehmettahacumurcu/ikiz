@@ -126,7 +126,7 @@ function llmRenderSetup() {
     return `<div class="card ${m.cls} llm-pc" data-pc="${esc(m.name)}">
       <div class="pc-head"><span class="tag">${esc(m.name)}</span>
         <span class="sub">${e.installed ? `llama.cpp ${esc(e.version || "?")}` : "llama.cpp kurulu değil"}</span></div>
-      ${e.blocked ? `<div class="banner err"><span>${esc(e.blocked)}</span></div>` : ""}
+      ${e.blocked || e.sac_warning ? `<div class="banner ${e.blocked ? "err" : ""}"><span>${esc(e.sac_warning || e.blocked)}</span></div>` : ""}
       ${l.external ? `<div class="banner"><span>${l.external.port} portunda ikiz dışında bir llama-server çalışıyor
         (${esc((l.external.models || []).join(", ") || "model ?")}). ikiz bu PC'de model başlatmadan önce onu kapat.</span></div>` : ""}
       <div class="kv">
@@ -165,8 +165,11 @@ async function llmSetupAct(pc, act) {
   const m = mach(pc), l = S.llm[pc];
   try {
     if (act === "setup") {
-      if (!l.engine.installed && !confirm(`${pc}: llama.cpp (resmi CUDA paketi, ~300-700 MB) GitHub'dan indirilip ${l.home}\\llama içine kurulacak. Devam?`)) return;
-      S.llm[pc] = await post(m, "/api/llm/setup");
+      // same build as the other PCs: RPC between different llama.cpp builds fails
+      const vers = S.machines.filter((o) => o !== m).map((o) => S.llm[o.name]?.engine?.version).filter((v) => /^b\d+$/.test(v || ""));
+      const tag = vers.sort((a, b) => vers.filter((v) => v === b).length - vers.filter((v) => v === a).length)[0];
+      if (!l.engine.installed && !confirm(`${pc}: llama.cpp ${tag || "son sürüm"} (resmi CUDA paketi, ~300-700 MB) GitHub'dan indirilip ${l.home}\\llama içine kurulacak${tag ? " (diğer PC'lerle aynı sürüm)" : ""}. Devam?`)) return;
+      S.llm[pc] = await post(m, "/api/llm/setup", tag ? { tag } : {});
     } else if (act === "update") {
       if (!confirm(`${pc}: llama.cpp'nin son sürümü (~300-700 MB) ayrı bir klasöre indirilecek. Diğer PC'lerle aynı sürüm olmazsa RPC çalışmaz. Devam?`)) return;
       S.llm[pc] = await post(m, "/api/llm/setup", { update: true });
@@ -398,12 +401,12 @@ function llmRenderChatChrome() {
   const kind = x?.thinking?.type || "none";
   let lv = thinkLevels();
   if (kind === "none") lv = [];
-  if (kind === "effort") lv = lv.filter((l) => l.id !== "off");
+  if (kind === "effort" && !x.thinking.map?.off) lv = lv.filter((l) => l.id !== "off");
   const th = $("#lc-think");
   const thH = lv.length ? lv.map((l) => `<option value="${l.id}">Düşünme: ${esc(l.label)}</option>`).join("") : `<option value="">Düşünme yok</option>`;
   if (th.dataset.h !== thH) {
     th.dataset.h = thH; th.innerHTML = thH;
-    const want = L.cur?.settings?.thinking || L.think || x?.thinking?.default || "medium";
+    const want = L.cur?.settings?.thinking || x?.thinking?.default || L.think || "medium";
     th.value = lv.some((l) => l.id === want) ? want : (lv[0]?.id || "");
     L.think = th.value;
   }

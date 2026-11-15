@@ -24,7 +24,7 @@ import psutil
 
 from .config import CFG, LOG_DIR, TOOLS_DIR, save
 from .events import bus
-from .system import NO_WINDOW, kill_tree
+from .system import NO_WINDOW, kill_tree, lan_ip
 
 CATALOG_PATH = Path(__file__).with_name("llm_catalog.json")
 STATE_PATH = LOG_DIR / "llm-procs.json"  # survives agent restarts: llama processes keep running
@@ -104,7 +104,10 @@ def engine_version():
     if not exe:
         return None
     key = (str(exe), exe.stat().st_mtime)
+    if _ver_cache.get(key) in (BLOCKED, "?") and time.time() - _ver_cache.get("ts", 0) > 30:
+        _ver_cache.pop(key)  # the user may have switched Smart App Control off meanwhile: ask again
     if key not in _ver_cache:
+        _ver_cache["ts"] = time.time()
         try:
             r = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=20,
                                cwd=exe.parent, creationflags=NO_WINDOW, stdin=subprocess.DEVNULL)
@@ -117,7 +120,13 @@ def engine_version():
 
 def model_dirs():
     cands = list(CFG["llm"].get("model_dirs") or []) + [str(home() / "models")]
-    cands += [str(Path(d) / "llm" / "models") for d, _ in _drives()]
+    for d, _ in _drives():
+        cands.append(str(Path(d) / "llm" / "models"))
+        # download folders next to it, e.g. B:\llm-models-dl on PC2
+        try:
+            cands += [str(p) for p in Path(d).glob("llm?*") if p.is_dir() and p.name.lower() != "llm"]
+        except OSError:
+            pass
     cands += [str(Path.home() / "models"), str(Path(CFG["shared_dir"]) / "models")]
     seen, out = set(), []
     for d in cands:
@@ -358,7 +367,7 @@ def start_rpc():
     cache = home() / "rpc-cache"
     cache.mkdir(parents=True, exist_ok=True)
     devices = CFG["llm"].get("rpc_devices", "CUDA0,CPU")
-    args = [str(exe), "-H", "0.0.0.0", "-p", str(CFG["llm"]["rpc_port"]), "-t", str(threads()), "-c"]
+    args = [str(exe), "-H", lan_ip(), "-p", str(CFG["llm"]["rpc_port"]), "-t", str(threads()), "-c"]
     if devices:
         args += ["-d", devices]
     _spawn("rpc", args, env={"LLAMA_CACHE": str(cache)})
@@ -445,11 +454,38 @@ def external_server():
     return {"port": CFG["llm"]["server_port"], "models": [x.get("id") for x in (data or {}).get("data", [])]}
 
 
+def sac_state():
+    """Windows Smart App Control: "on" (blocks unsigned DLLs such as llama.cpp's), "evaluation" (may turn itself
+    on later), "off" or None when unknown. Read-only."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Policy") as k:
+            v = winreg.QueryValueEx(k, "VerifiedAndReputablePolicyState")[0]
+        return {0: "off", 1: "on", 2: "evaluation"}.get(v)
+    except (OSError, ImportError):
+        return None
+
+
+SAC_HOWTO = ("Kapatmak için: Windows Güvenliği > Uygulama ve tarayıcı denetimi > Akıllı Uygulama Denetimi ayarları > "
+             "Kapalı. Not: kapatılınca Windows sıfırlanmadan yeniden açılamaz.")
+
+
 def status():
+    sac = sac_state()
+    blocked = engine_version() == BLOCKED
+    warn = None
+    if blocked:
+        warn = SAC_TEXT
+    elif sac == "on":
+        warn = "Windows Akıllı Uygulama Denetimi açık: llama.cpp'nin imzasız DLL'lerini engelleyebilir. " + SAC_HOWTO
+    elif sac == "evaluation":
+        warn = ("Windows Akıllı Uygulama Denetimi değerlendirme modunda; ileride kendiliğinden açılıp llama.cpp'yi "
+                "engelleyebilir. " + SAC_HOWTO)
     return {
         "pc": CFG["name"],
         "engine": {"installed": bool(server_exe()), "dir": str(llama_dir()), "version": engine_version(),
-                   "has_rpc": bool(rpc_exe()), "blocked": SAC_TEXT if engine_version() == BLOCKED else None},
+                   "has_rpc": bool(rpc_exe()), "blocked": SAC_TEXT if blocked else None, "sac": sac,
+                   "sac_warning": warn},
         "home": str(home()), "disk": disk_free(downloads_dir()),
         "server": server_info(), "rpc": rpc_info(), "external": external_server(),
         "install": install_state, "downloads": downloads,
@@ -485,15 +521,25 @@ def _driver_major():
 def _install(tag):
     try:
         with httpx.Client(timeout=60, follow_redirects=True) as c:
-            url = f"https://api.github.com/repos/ggml-org/llama.cpp/releases/{'tags/' + tag if tag else 'latest'}"
-            rel = c.get(url).raise_for_status().json()
+            api = "https://api.github.com/repos/ggml-org/llama.cpp/releases"
+            if tag:
+                rel = c.get(f"{api}/tags/{tag}").raise_for_status().json()
+            else:
+                # "latest" is a v1.x marker release without binaries; the Windows zips live in the bNNNNN builds
+                rels = c.get(api, params={"per_page": 30}).raise_for_status().json()
+                rel = next((r for r in rels if re.fullmatch(r"b\d+", r["tag_name"]) and any(
+                    re.search(r"bin-win-cuda-[\d.]+-x64\.zip$", a["name"]) for a in r["assets"])), None)
+                if not rel:
+                    raise RuntimeError("Son sürümlerde CUDA Windows paketi bulunamadı")
             assets = rel["assets"]
             bins = [a for a in assets if re.search(r"bin-win-cuda-[\d.]+-x64\.zip$", a["name"])]
             if not bins:
                 raise RuntimeError(f"{rel['tag_name']}: CUDA Windows paketi bulunamadı")
-            # CUDA 13 builds need an R580+ driver; older drivers get the 12.x build
+            # CUDA 13 builds need an R580+ driver; older drivers get the 12.x build. CUDA 13.2 is known to
+            # produce garbage output, skip it when another build exists.
             if _driver_major() < 580:
                 bins = [a for a in bins if _cuda_ver(a["name"])[0] < 13] or bins
+            bins = [a for a in bins if _cuda_ver(a["name"]) != (13, 2)] or bins
             best = max(bins, key=lambda a: _cuda_ver(a["name"]))
             ver = re.search(r"cuda-[\d.]+", best["name"]).group(0)
             picks = [best] + [a for a in assets if a["name"].startswith("cudart-") and ver in a["name"]]
