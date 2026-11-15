@@ -112,8 +112,17 @@ function Switch-Code($commit) {
     if ($branch -ne 'feat/uzak-gelistirme') { throw "beklenen dal feat/uzak-gelistirme, şu an $branch" }
     $head = (& git.exe -C $Kok rev-parse HEAD).Trim()
     & git.exe -C $Kok merge-base --is-ancestor $head $commit
-    $ff = ($LASTEXITCODE -eq 0) -and -not (& git.exe -C $Kok status --porcelain --untracked-files=no)
-    if ($ff) { Invoke-Git merge --ff-only $commit } else { Invoke-Git reset --hard $commit }  # PC2: HEAD 10eb3b8 + copied files
+    $ancestor = ($LASTEXITCODE -eq 0)
+    $dirty = @(& git.exe -C $Kok status --porcelain --untracked-files=no | ForEach-Object { $_.Substring(3).Trim('"') })
+    if ($ancestor -and -not $dirty) { Invoke-Git merge --ff-only $commit }
+    else {
+        # PC2: HEAD 10eb3b8 + files copied by hand. Code paths were checked by Drift; other local edits would be
+        # lost by reset --hard, so only the files hazirlik backs up may be overwritten.
+        $safe = '^(ikiz/|kur\.ps1$|pyproject\.toml$|uv\.lock$|README\.md$|\.gitignore$)'
+        $risky = @($dirty | Where-Object { $_ -notmatch $safe })
+        if ($risky -and -not $Zorla) { throw ("reset --hard şu yerel değişiklikleri silerdi:`n  " + ($risky -join "`n  ")) }
+        Invoke-Git reset --hard $commit
+    }
     Say "kod: $(& git.exe -C $Kok log --oneline -1)"
 }
 
