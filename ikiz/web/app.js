@@ -654,6 +654,7 @@ function sesLine(kind, src, dst) {
     : `${badge(src)} sesi <span class="arrow">→</span> ${badge(dst)} kulaklık/hoparlör`;
   let status;
   if (!mine) status = st ? `<span class="state other">${esc(st.to)}'e gidiyor</span>` : `<span class="state other">kapalı</span>`;
+  else if (st.gave_up) status = `<span class="state other">durdu</span>`;
   else if (!flowing) status = `<span class="state busy">bağlanıyor…</span>`;
   else status = `<span class="state idle">akıyor · ${fmtDur(Date.now() / 1000 - (st.since_connect || st.since))}</span>`;
   const level = flowing ? Math.round(100 * Math.max(rt.level || 0, kind === "mic" ? st.level || 0 : 0)) : 0;
@@ -665,7 +666,8 @@ function sesLine(kind, src, dst) {
     if (rt.underruns) details.push(`${rt.underruns} kesinti`);
   }
   if (mine && !flowing && st.error) details.push(`<span style="color:var(--err)">${esc(st.error)}</span>`);
-  const can = kind === "mic" ? sesNew(src) : S.audio[src.name]?.available !== false;
+  // an older agent on the receiving side would play the mic on its speakers (and feed it back)
+  const can = S.audio[src.name]?.available !== false && (kind !== "mic" || (sesNew(src) && sesNew(dst)));
   return `<div class="direction ses-dir ${flowing ? "live" : ""}">
     <div class="ses-main">
       <div class="row">${what}<span class="spacer"></span>${status}
@@ -699,7 +701,9 @@ function updateSes() {
       $("#ses-gain-val").textContent = `%${gain}`;
     }
     const fd = a?.devices || {};
-    $("#ses-hint").innerHTML = !sesNew(far) ? `<div class="inline-err">${badge(far)} eski ikiz sürümünde: mikrofon köprüsü için onu güncelle.</div>`
+    const lacking = [me, far].find((m) => S.audio[m.name]?.missing?.length);
+    $("#ses-hint").innerHTML = lacking ? `<div class="inline-err">${badge(lacking)} ${esc(S.audio[lacking.name].error)}</div>`
+      : !sesNew(far) ? `<div class="inline-err">${badge(far)} eski ikiz sürümünde: mikrofon köprüsü için onu güncelle.</div>`
       : fd.sink ? `<p class="muted">${badge(far)} üzerindeki uygulamalarda mikrofon olarak <b>${esc(fd.sink_app_name || fd.sink)}</b> seç${fd.sink_app_name ? "" : " (bu çıkışa çalınan ses)"}.</p>`
       : `<div class="inline-err">${badge(far)} üzerinde sanal mikrofon kablosu yok. Aşağıdan ${esc(far.name)} için VB-CABLE'ı kur ya da bir çıkış seç.</div>`;
     $$("[data-ses-start]", $("#ses-lines")).forEach((btn) => (btn.onclick = () => sesStart(btn.dataset.sesStart, btn)));
@@ -735,7 +739,9 @@ async function sesBridge() {
       S.audio[me.name]?.mic_sending?.to === far.name && sesStop("mic"),
     ]);
   } else {
-    await Promise.all([sesStart("loopback"), sesNew(me) && sesStart("mic")]);
+    const micOk = sesNew(me) && sesNew(far);
+    if (!micOk) toast("Mikrofon köprüsü açılmadı", `${(sesNew(me) ? far : me).name} eski ikiz sürümünde; yalnızca ses aktarılıyor`, "warn");
+    await Promise.all([sesStart("loopback"), micOk && sesStart("mic")]);
   }
   pollView();
 }
@@ -753,6 +759,10 @@ function sesDevices(on) {
       box.append(c);
     }
     const d = S.audio[m.name].devices || {};
+    if (S.audio[m.name].missing?.length) {
+      $(".sd-body", c).innerHTML = `<div class="inline-err">${esc(S.audio[m.name].error || "Ses bağımlılıkları eksik")}</div>`;
+      return;
+    }
     if (!sesNew(m) || !d.outputs) {
       $(".sd-body", c).innerHTML = `<div class="faint">${sesNew(m) ? "Ses motoru başlıyor…"
         : `Bu PC'deki ikiz sürümü cihaz seçimini bilmiyor. Hoparlör: ${esc(d.output || "–")}`}</div>`;

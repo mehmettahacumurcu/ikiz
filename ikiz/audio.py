@@ -5,7 +5,8 @@ The streaming itself runs in a separate engine process (audio_engine.py): in the
 the WASAPI callbacks kept missing their deadline while other threads held the GIL, which came out
 as clicks and a buffer that kept overflowing. This module is the agent's side: it starts the
 engine (and restarts it if it dies), mirrors its state, keeps the user's choices in config.json
-(device settings, and which streams are on so they come back after a restart) and installs VB-CABLE.
+(device settings, and whether the loopback stream is on so it comes back after a restart) and
+installs VB-CABLE. The mic is never switched back on by a restart: only by the user.
 """
 import itertools
 import multiprocessing
@@ -21,11 +22,15 @@ from .events import bus
 KINDS = audio_engine.KINDS
 DEFAULT_BUFFER_MS = audio_engine.DEFAULT_BUFFER_MS
 CABLE_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip"
-AVAILABLE = audio_engine.pa is not None
+MISSING = audio_engine.MISSING
+AVAILABLE = not MISSING
+MISSING_MSG = (f"{' ve '.join(MISSING)} kurulu değil: bu PC'de ikiz klasöründe 'uv sync' çalıştır "
+               "(ya da kur.ps1'i yeniden çalıştır), sonra ajanı yeniden başlat") if MISSING else None
+RESTORED = ("loopback",)  # streams that come back after a restart; never the mic
 
-# mirrored from the engine; "available" and "cable" belong to this side
+# mirrored from the engine; "available", "missing" and "cable" belong to this side
 state = {"sending": None, "receiving": None, "mic_sending": None, "mic_receiving": None,
-         "error": None, "available": AVAILABLE, "cable": None}
+         "error": MISSING_MSG, "available": AVAILABLE, "missing": MISSING, "cable": None}
 _eng = {"conn": None, "proc": None, "replies": {}, "ids": itertools.count(1)}
 _send_lock = threading.Lock()
 
@@ -38,7 +43,7 @@ def settings():
     s.setdefault("mic_sink", "")  # where an incoming mic plays; "" = first virtual cable found
     s.setdefault("buffer_ms", DEFAULT_BUFFER_MS)
     s.setdefault("mic_gain", 100)  # percent applied to the mic this PC sends
-    s.setdefault("active", {})  # kind -> peer name, restarted with the agent
+    s.setdefault("active", {})  # kind -> peer name, restarted with the agent (loopback only)
     return s
 
 
@@ -56,31 +61,44 @@ def start_listener():
 
 def _supervise():
     ctx = multiprocessing.get_context("spawn")
+    s = settings()
+    if any(k not in RESTORED for k in s["active"]):  # written by an earlier version
+        s["active"] = {k: v for k, v in s["active"].items() if k in RESTORED}
+        save(CFG)
+    fails = 0
     while True:
         parent, child = ctx.Pipe()
         proc = ctx.Process(target=audio_engine.engine_main, args=(child, _engine_settings(), CFG["peers"]),
                            daemon=True, name="ikiz-audio")
+        started = time.monotonic()
         try:
             proc.start()
         except Exception as e:
-            state["error"] = f"Ses motoru başlatılamadı: {e}"
-            time.sleep(10)
-            continue
-        child.close()
-        _eng.update(conn=parent, proc=proc)
-        for kind, peer in list(settings()["active"].items()):
-            _call("start", wait=False, kind=kind, peer=peer)
-        _read(parent)  # returns when the engine exits
-        _eng.update(conn=None, proc=None)
-        for key in ("sending", "receiving", "mic_sending", "mic_receiving"):
-            state[key] = None
-        for ev, box in list(_eng["replies"].values()):
-            box.append((False, "ses motoru kapandı"))
-            ev.set()
-        proc.join(timeout=1)
-        state["error"] = f"Ses motoru kapandı (kod {proc.exitcode}); yeniden başlatılıyor"
-        bus.emit("audio", "Ses motoru kapandı, yeniden başlatılıyor", f"çıkış kodu {proc.exitcode}", "warn")
-        time.sleep(2)
+            proc, error = None, f"başlatılamadı: {e}"
+        else:
+            child.close()
+            _eng.update(conn=parent, proc=proc)
+            for kind, peer in list(settings()["active"].items()):
+                bus.emit("audio", f"{CFG['name']} sesi → {peer} yeniden açılıyor", "ajan başlarken açık bırakılmıştı")
+                _call("start", wait=False, kind=kind, peer=peer)
+            _read(parent)  # returns when the engine exits
+            _eng.update(conn=None, proc=None)
+            for key in ("sending", "receiving", "mic_sending", "mic_receiving"):
+                state[key] = None
+            for ev, box in list(_eng["replies"].values()):
+                box.append((False, "ses motoru kapandı"))
+                ev.set()
+            proc.join(timeout=1)
+            error = f"kapandı (çıkış kodu {proc.exitcode})"
+        # a crash right after start would otherwise restart (and announce) every 2 s forever
+        fails = 1 if time.monotonic() - started > 60 else fails + 1
+        delay = min(2 ** fails, 60)
+        state["error"] = f"Ses motoru {error}; {delay} sn sonra yeniden denenecek (ayrıntı: logs/audio.log)"
+        if fails == 1:
+            bus.emit("audio", "Ses motoru kapandı, yeniden başlatılıyor", f"{error}; ayrıntı logs/audio.log", "warn")
+        elif fails == 5:
+            bus.emit("audio", "Ses motoru açılır açılmaz kapanıyor", f"{error}; ayrıntı logs/audio.log", "error")
+        time.sleep(delay)
 
 
 def _read(conn):
@@ -155,7 +173,7 @@ def update_settings(body):
 
 def start(kind, peer_name):
     if not AVAILABLE:
-        raise RuntimeError("pyaudiowpatch / numpy kurulu değil")
+        raise RuntimeError(MISSING_MSG)
     if kind not in KINDS:
         raise ValueError(f"Bilinmeyen akış: {kind}")
     peer = peer_by_name(peer_name)  # unknown PC: fail now, not in the engine's retry loop
@@ -165,7 +183,7 @@ def start(kind, peer_name):
             raise RuntimeError(f"{peer['name']} zaten bu PC'ye ses gönderiyor; iki yön aynı anda yankı yapar")
     _call("start", kind=kind, peer=peer["name"])
     s = settings()
-    if s["active"].get(kind) != peer["name"]:
+    if kind in RESTORED and s["active"].get(kind) != peer["name"]:
         s["active"][kind] = peer["name"]
         save(CFG)
 

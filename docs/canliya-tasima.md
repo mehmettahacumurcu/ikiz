@@ -8,7 +8,7 @@ taşımayı anlatır. Taşımayı kullanıcı onaylar ve yapar. Betik hazır ama
 | | |
 |---|---|
 | Taban | `feat/uzak-gelistirme` @ `4bd8d7a` (şu an iki PC'de de çalışan kod) |
-| Ses | `claude/ses-mikrofon-2fc62a` @ `b080a3b`: iki yönlü ses köprüsü (README → "Ses köprüsü") |
+| Ses | `claude/ses-mikrofon-2fc62a` (son birleştirilen: `06974b9`, inceleme düzeltmeleri): iki yönlü ses köprüsü (README → "Ses köprüsü"). Yeni ses kodu eski bir alıcıya mikrofon göndermez, yalnız ses akışı gider. |
 | LLM | `claude/llm-bolumu-780a2e` (son birleştirilen commit dalın günlüğünde): LLM sekmesi, harness'ler, yerel LLM ↔ Claude (`docs/llm.md`) |
 | Hedef | `claude/entegrasyon-aab770` dalının ucu; `feat/uzak-gelistirme`'nin doğrudan devamı, yani PC1'de fast-forward |
 
@@ -169,7 +169,7 @@ powershell -ExecutionPolicy Bypass -File C:\ikiz-tasima\scripts\canliya-tasi.ps1
 
 Bu adım Claude'a ikiz MCP'si üzerinden yaptırılacaksa `-Bekci` eklenmeli.
 
-`feat/uzak-gelistirme` fast-forward ile `$H`'ye ilerler. Paneli yenile: index'te `?v=19` olmalı.
+`feat/uzak-gelistirme` fast-forward ile `$H`'ye ilerler. Paneli yenile: index'te `?v=20` olmalı.
 
 ### 5. Taşıma sonrası kontrol listesi (kullanıcının elle testleri, en sonda)
 
@@ -180,7 +180,8 @@ Bu adım Claude'a ikiz MCP'si üzerinden yaptırılacaksa `-Bekci` eklenmeli.
   - PC2'de çalan ses PC1 kulaklığından duyuluyor.
   - PC2'de "SteelSeries Sonar - Microphone" PC1 mikrofonunu duyuyor.
   - Gecikme ~100 ms, kesinti 0.
-- [ ] PC1 giden mikrofon seviyesini %180–200 yap. Ajanı yeniden başlatınca köprünün kendiliğinden geri geldiğini gör.
+- [ ] PC1 giden mikrofon seviyesini %180–200 yap. Ajanı yeniden başlatınca ses akışı kendiliğinden geri gelir; mikrofon
+      gizlilik için gelmez, köprü yeniden açılmalı. Ses motoru hataları `logs\audio.log` dosyasına yazılır.
 - [ ] LLM → Kurulum: iki PC'de de motor b12032. "Hepsini kur" önce PC1'de, sonra PC2'de.
 - [ ] LLM → Modeller: Önce "PC1 tek" bir model başlat ve sohbet et. Sonra "PC1 + PC2" (RPC) dene; PC2 paylaşımı
       kendiliğinden açılıp kapanmalı.

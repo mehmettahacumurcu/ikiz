@@ -30,16 +30,24 @@ from .config import CFG, LOG_DIR, peer_by_name
 from .events import bus
 
 try:
-    import numpy as np
     import pyaudiowpatch as pa
 except ImportError:  # non-Windows or missing dependency
-    pa = np = None
+    pa = None
+try:
+    import numpy as np
+except ImportError:  # updated without `uv sync`: say so instead of failing somewhere else
+    np = None
+MISSING = [name for name, mod in (("pyaudiowpatch", pa), ("numpy", np)) if mod is None]
 
 WIRE_RATE = 48000
 BLOCK_MS = 10
 MAX_BUFFER_MS = 150
 DEFAULT_BUFFER_MS = 40
 RETRY_SEC = 3
+MAX_RETRY_SEC = 60
+ACK_TIMEOUT = 4  # receivers answer the header with {"ok": ...}; older ones never do
+RECV_TIMEOUT = 5  # new senders never go quiet (they send silence), so this means the sender is gone
+REPEAT_EVENT_SEC = 600  # the same receiver error is announced once per this long
 KINDS = ("loopback", "mic")
 SETTING_KEYS = ("sources", "play_device", "mic_device", "mic_sink", "buffer_ms", "mic_gain")
 # render endpoints whose audio comes back out of a capture endpoint: (render name part, what apps pick)
@@ -54,8 +62,20 @@ _STATE_KEY = {("send", "loopback"): "sending", ("recv", "loopback"): "receiving"
               ("send", "mic"): "mic_sending", ("recv", "mic"): "mic_receiving"}
 _pa_lock = threading.Lock()  # PortAudio init/terminate/open/close are not thread-safe
 _senders = {}  # kind -> _Sender
-_receivers = {}  # kind -> connection being played; a newer stream of the same kind replaces it
+# kind -> (connection, sender name). A reconnect from the same PC replaces its old connection;
+# another PC is turned away while one is playing (two senders would keep knocking each other off)
+_receivers = {}
+_recv_lock = threading.Lock()
+_recv_errors = {}  # (sender, kind, message) -> when it was last announced
 emit = bus.emit  # engine_main points this at the pipe to the agent
+
+
+class Refused(RuntimeError):
+    """The receiver answered the header with an error (no virtual cable, another PC is sending...)."""
+
+
+class Unsupported(RuntimeError):
+    """The receiver cannot take this stream at all (an older ikiz): retrying will not help."""
 
 
 def settings():
@@ -206,7 +226,7 @@ def apply_settings(audio_settings):
     # come back when their sender reconnects
     for snd in list(_senders.values()):
         snd.restart()
-    for conn in list(_receivers.values()):
+    for conn, _who in list(_receivers.values()):
         _close(conn)
 
 
@@ -325,23 +345,38 @@ class _Sender:
         self.stop_ev.set()
         self.thread.join(timeout=3)
 
+    def _wait(self, secs):
+        end = time.monotonic() + secs
+        while time.monotonic() < end and not self.stop_ev.is_set() and not self.restart_ev.is_set():
+            time.sleep(0.2)
+
     def _run(self):
-        failed = None
+        failed, delay = None, RETRY_SEC
         st = state[self.key] = {"to": self.peer, "since": time.time(), "connected": False, "devices": [],
                                 "level": 0.0, "latency_ms": None, "error": None}
         while not self.stop_ev.is_set():
             self.restart_ev.clear()
+            started = time.time()
             try:
                 self._stream(st)
-                failed = None
-            except Exception as e:  # device gone, peer offline...: try again until stopped
+                failed, delay = None, RETRY_SEC
+            except Unsupported as e:  # an older ikiz on the other side: say so and stay down
+                st.update(connected=False, error=str(e), level=0.0, gave_up=True)
+                emit("audio", f"{self._label()} başlatılamadı", str(e), "error")
+                break
+            except Exception as e:  # device gone, peer offline, refused...: retry, less often the longer it fails
                 msg = str(e) or type(e).__name__
                 st.update(connected=False, error=msg, level=0.0)
                 if msg != failed:
                     emit("audio", f"{self._label()} kesildi, yeniden deneniyor", msg, "warn")
                 failed = msg
-            self.stop_ev.wait(0 if self.restart_ev.is_set() else RETRY_SEC)
-        if state[self.key] is st:
+                if st.get("since_connect", 0) >= started and time.time() - st["since_connect"] > 10:
+                    delay = RETRY_SEC  # it was streaming fine: a fresh hiccup, not the same failure again
+                self._wait(0 if self.restart_ev.is_set() else delay)
+                delay = min(delay * 2, MAX_RETRY_SEC)
+                continue
+            self._wait(0 if self.restart_ev.is_set() else delay)
+        if state[self.key] is st and not st.get("gave_up"):
             state[self.key] = None
 
     def _label(self):
@@ -375,6 +410,7 @@ class _Sender:
                 header = {"token": peer.get("token") or CFG["token"], "rate": WIRE_RATE, "channels": wire_ch,
                           "from": CFG["name"], "kind": self.kind, "latency_ms": round(latency, 1)}
                 sock.sendall((json.dumps(header) + "\n").encode())
+                self._await_ack(sock)
                 st.update(connected=True, error=None, devices=[s.name.removesuffix(" [Loopback]") for s in sources],
                           latency_ms=round(latency, 1), since_connect=time.time())
                 emit("audio", f"{self._label()} akıyor", ", ".join(st["devices"]))
@@ -389,6 +425,28 @@ class _Sender:
                 if sock:
                     sock.close()
                 st.update(connected=False, level=0.0)
+
+    def _await_ack(self, sock):
+        """Reads the receiver's answer to the header. An older receiver says nothing: it can still play a
+        loopback stream, but it would play a mic on its speakers (and feed it back), so a mic stops here."""
+        sock.settimeout(ACK_TIMEOUT)
+        line = b""
+        try:
+            while not line.endswith(b"\n") and len(line) < 4096:
+                chunk = sock.recv(1)
+                if not chunk:
+                    raise RuntimeError(f"{self.peer} bağlantıyı kapattı")
+                line += chunk
+        except socket.timeout:
+            if self.kind == "mic":
+                raise Unsupported(f"{self.peer} eski bir ikiz sürümünde, mikrofon akışını desteklemiyor: o PC'yi güncelle")
+            return
+        try:
+            ans = json.loads(line)
+        except ValueError:
+            raise RuntimeError(f"{self.peer} anlaşılmayan yanıt verdi") from None
+        if not ans.get("ok"):
+            raise Refused(ans.get("error") or f"{self.peer} akışı reddetti")
 
     def _pump(self, sources, sock, st):
         block = WIRE_RATE * BLOCK_MS // 1000
@@ -443,16 +501,22 @@ def stop(kind):
     snd = _senders.pop(kind, None)
     if snd:
         snd.stop()
+        if (state[snd.key] or {}).get("gave_up"):
+            state[snd.key] = None
 
 
 # ---- receiving ----------------------------------------------------------
 
 def _listen():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    # on Windows SO_REUSEADDR would let a second process bind the same port and take our connections;
+    # exclusive use makes bind fail instead while the previous engine still holds it
+    exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+    srv.setsockopt(socket.SOL_SOCKET, exclusive or socket.SO_REUSEADDR, 1)
     while True:
         try:
-            srv.bind((os.environ.get("IKIZ_HOST", "0.0.0.0"), CFG["audio_port"]))  # test instances: loopback only
+            # IKIZ_HOST=127.0.0.1 (local-only test instances) keeps the port off the LAN
+            srv.bind((os.environ.get("IKIZ_HOST", "0.0.0.0"), CFG["audio_port"]))
             break
         except OSError as e:  # e.g. the previous engine has not let go of the port yet
             state["error"] = f"Ses portu açılamadı: {e}"
@@ -460,8 +524,30 @@ def _listen():
     state["error"] = None
     srv.listen(4)
     while True:
-        conn, addr = srv.accept()
+        try:
+            conn, addr = srv.accept()
+        except OSError:  # e.g. a client that reset before accept: keep listening
+            time.sleep(0.1)
+            continue
         threading.Thread(target=_play, args=(conn, addr), daemon=True, name="audio-play").start()
+
+
+def _reply(conn, ok, error=None):
+    """Answers a sender's header; older senders never read it and the bytes are just dropped."""
+    try:
+        conn.sendall((json.dumps({"ok": ok, "error": error}, ensure_ascii=False) + "\n").encode())
+    except OSError:
+        pass
+
+
+def _announce_error(who, kind, msg):
+    """Puts a receiver error in the state, and in the event feed unless it was just said (a sender that
+    keeps retrying against a missing device would otherwise post the same error every few seconds)."""
+    state["error"] = f"{who} → {kind}: {msg}"
+    key, now = (who, kind, msg), time.monotonic()
+    if now - _recv_errors.get(key, -REPEAT_EVENT_SEC) >= REPEAT_EVENT_SEC:
+        _recv_errors[key] = now
+        emit("audio", f"{who} akışı çalınamadı", msg, "error")
 
 
 def _close(conn):
@@ -481,18 +567,26 @@ def _play(conn, addr):
         conn.close()
         return
     if header.get("token") != CFG["token"]:
+        _reply(conn, False, "Yetkisiz: token yanlış")
         conn.close()
         return
     kind = header.get("kind", "loopback")
+    who = header.get("from")
     if kind not in KINDS:
+        _reply(conn, False, f"Bilinmeyen akış türü: {kind}")
         conn.close()
         return
     key = _STATE_KEY[("recv", kind)]
-    old = _receivers.get(kind)
-    _receivers[kind] = conn
-    if old:
-        _close(old)  # the same stream reconnected, or another PC took over: the newest wins
-    who = header.get("from")
+    with _recv_lock:
+        cur = _receivers.get(kind)
+        if cur and cur[1] != who:
+            what = "mikrofon" if kind == "mic" else "ses"
+            _reply(conn, False, f"{CFG['name']} şu an {cur[1]}'den {what} alıyor; önce onu durdur")
+            conn.close()
+            return
+        _receivers[kind] = (conn, who)
+    if cur:
+        _close(cur[0])  # the same PC reconnected: its new connection takes over
     try:
         with _PA() as p:
             found = _scan(p)
@@ -507,11 +601,12 @@ def _play(conn, addr):
                     raise RuntimeError(f"Çalınacak hoparlör bulunamadı: {want or 'varsayılan çıkış yok'}")
             _play_on(p, conn, f, header, dev, key, addr)
     except Exception as e:
-        state["error"] = f"{who} → {kind}: {e}"
-        emit("audio", f"{who} akışı çalınamadı", str(e), "error")
+        _reply(conn, False, str(e))  # read by the sender only if the device never opened
+        _announce_error(who, kind, str(e))
     finally:
-        if _receivers.get(kind) is conn:
-            _receivers.pop(kind, None)
+        with _recv_lock:
+            if (_receivers.get(kind) or (None,))[0] is conn:
+                _receivers.pop(kind, None)
         conn.close()
 
 
@@ -550,11 +645,14 @@ def _play_on(p, conn, f, header, dev, key, addr):
         stream = p.open(format=pa.paInt16, channels=ch, rate=rate, output=True, output_device_index=dev["index"],
                         frames_per_buffer=rate * BLOCK_MS // 1000, stream_callback=callback)
     out_latency = stream.get_output_latency() * 1000
+    _reply(conn, True)
     state[key] = st
     emit("audio", f"{st['from']} {'mikrofonu' if key == 'mic_receiving' else 'sesi'} çalınıyor", dev["name"])
     peak, peak_t, depth = 0.0, time.monotonic(), []
     try:
-        conn.settimeout(None)
+        # new senders send silence when quiet, so a long gap means the sender is gone; older ones
+        # (no "kind" in the header) really do go quiet between sounds
+        conn.settimeout(RECV_TIMEOUT if "kind" in header else None)
         while True:
             data = f.read1(16384)
             if not data:
@@ -608,6 +706,15 @@ def _play_on(p, conn, f, header, dev, key, addr):
 def engine_main(conn, audio_settings, peers):
     """Runs in the engine process until the agent's end of the pipe closes (or it says "exit")."""
     global emit
+    # under pythonw this process has no stderr: keep tracebacks (thread crashes included) in logs/audio.log
+    log_path = LOG_DIR / "audio.log"
+    try:
+        if log_path.exists() and log_path.stat().st_size > 1_000_000:
+            os.replace(log_path, log_path.with_name("audio.log.1"))
+        sys.stdout = sys.stderr = open(log_path, "a", encoding="utf-8", buffering=1)
+        print(time.strftime("%Y-%m-%d %H:%M:%S"), f"ses motoru başladı (pid {os.getpid()})")
+    except OSError:
+        pass
     send_lock = threading.Lock()
 
     def send(msg):
@@ -615,8 +722,7 @@ def engine_main(conn, audio_settings, peers):
             conn.send(msg)
 
     def log_crash():
-        with open(LOG_DIR / "audio.log", "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + traceback.format_exc() + "\n")
+        print(time.strftime("%Y-%m-%d %H:%M:%S ") + traceback.format_exc(), file=sys.stderr)
 
     emit = lambda *args: send(("event", args))  # noqa: E731
     CFG["audio"], CFG["peers"] = dict(audio_settings), peers
