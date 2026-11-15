@@ -17,6 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, api_claude, api_setup, api_tools, audio, claude, deskflow, discovery, files, llm, runs
 from . import restart as restarter
+from .api_audio import router as audio_router
 from .config import CFG, peer_by_name
 from .events import bus
 from .mcp_server import mcp
@@ -51,6 +52,7 @@ for route in mcp.streamable_http_app().routes:
 app.include_router(api_claude.router)
 app.include_router(api_tools.router)
 app.include_router(api_setup.router)
+app.include_router(audio_router)
 
 
 @app.middleware("http")
@@ -259,7 +261,7 @@ async def audio_status():
 
 @app.post("/api/audio/send")
 async def audio_send(body: dict):
-    audio.send_to(peer_by_name(body["peer"]))
+    await asyncio.to_thread(audio.send_to, peer_by_name(body["peer"]))
     await asyncio.sleep(0.5)
     return audio.state
 
