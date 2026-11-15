@@ -22,7 +22,7 @@ from pathlib import Path
 import httpx
 import psutil
 
-from .config import CFG, LOG_DIR, TOOLS_DIR, save
+from .config import CFG, LOG_DIR, TOOLS_DIR, peer_by_name, save
 from .events import bus
 from .system import NO_WINDOW, kill_tree, lan_ip
 
@@ -331,6 +331,8 @@ def _spawn(key, args, env=None, **extra):
             e["exit_code"] = code
             tail = SAC_TEXT if code & 0xFFFFFFFF == SAC_EXIT else log_tail(key, 6)
             bus.emit("llm", f"llama {'sunucusu' if key == 'server' else 'RPC'} kapandı (kod {code})", tail[-400:], "error")
+            if key == "server" and e.get("rpc"):
+                release_peers(e["rpc"])  # the GPUs it borrowed must not stay shared (and open) after a crash
 
     threading.Thread(target=wait, daemon=True).start()
 
@@ -354,6 +356,20 @@ def _probe(url, timeout=1.5):
         return None, None
 
 
+def api_key():
+    """Key of the llama-servers ikiz starts (they listen on the LAN). Derived from the shared ikiz token, so every
+    PC's agent and the harnesses it opens know it; it never appears on a command line (--api-key-file)."""
+    import hashlib
+    return hashlib.sha256(("ikiz-llm:" + CFG["token"]).encode()).hexdigest()[:40]
+
+
+def _api_key_file():
+    f = LOG_DIR / "llm-api-key.txt"
+    if not f.exists() or f.read_text(encoding="utf-8").strip() != api_key():
+        f.write_text(api_key(), encoding="utf-8")
+    return f
+
+
 def threads():
     return max(2, psutil.cpu_count(logical=False) or 4)
 
@@ -371,16 +387,29 @@ def start_rpc():
     cache = home() / "rpc-cache"
     cache.mkdir(parents=True, exist_ok=True)
     devices = CFG["llm"].get("rpc_devices", "CUDA0,CPU")
-    args = [str(exe), "-H", lan_ip(), "-p", str(CFG["llm"]["rpc_port"]), "-t", str(threads()), "-c"]
+    host = lan_ip()  # reported back by rpc_info: the PC that borrows the GPU connects to exactly this address
+    args = [str(exe), "-H", host, "-p", str(CFG["llm"]["rpc_port"]), "-t", str(threads()), "-c"]
     if devices:
         args += ["-d", devices]
-    _spawn("rpc", args, env={"LLAMA_CACHE": str(cache)})
+    _spawn("rpc", args, env={"LLAMA_CACHE": str(cache)}, host=host)
     bus.emit("llm", "GPU paylaşımı açıldı (RPC)", f"port {CFG['llm']['rpc_port']} · {devices}")
     return rpc_info()
 
 
+def release_peers(names):
+    """Asks the PCs that lent their GPU to close their rpc-server (best effort)."""
+    for name in names or []:
+        try:
+            p = peer_by_name(name)
+            httpx.post(f"{p['url']}/api/llm/rpc/stop", timeout=10,
+                       headers={"Authorization": f"Bearer {p.get('token') or CFG['token']}", "X-Ikiz-Target": p["name"]})
+        except (KeyError, httpx.HTTPError):
+            pass
+
+
 def rpc_info():
     return {"running": _alive("rpc"), "port": CFG["llm"]["rpc_port"], "version": engine_version(),
+            "host": procs.get("rpc", {}).get("host"),
             "devices": CFG["llm"].get("rpc_devices", "CUDA0,CPU"), "used_by": procs.get("rpc", {}).get("used_by")}
 
 
@@ -392,9 +421,11 @@ def thinking_args(m, level):
     chat_template_kwargs still override it (the panel chat sends them)."""
     th = m.get("thinking") or {}
     kind = th.get("type", "none")
-    if not level or kind == "none":
+    if not level or kind in ("none", "system"):  # "system": a system-prompt line, set per request (llm_chat)
         return {}
     if kind == "effort":
+        if level == "off" and th.get("off"):
+            return {"chat-template-kwargs": json.dumps(th["off"])}
         eff = (th.get("map") or {}).get(level, level)
         return {"chat-template-kwargs": json.dumps({th.get("kwarg", "reasoning_effort"): eff})}
     if kind == "toggle" and level == "off":
@@ -412,7 +443,7 @@ def _args_for(m, p, ctx, path, rpc_hosts, thinking=None):
     opts.update(tier.get("args") or {})
     opts.update(thinking_args(m, thinking))
     args = [str(server_exe()), "-m", path, "--host", "0.0.0.0", "--port", str(CFG["llm"]["server_port"]),
-            "-c", str(ctx), "--alias", m["id"], "--jinja"]
+            "-c", str(ctx), "--alias", m["id"], "--jinja", "--api-key-file", str(_api_key_file())]
     if rpc_hosts:
         args += ["--rpc", ",".join(rpc_hosts)]
     for k, v in opts.items():
@@ -422,7 +453,9 @@ def _args_for(m, p, ctx, path, rpc_hosts, thinking=None):
     return args
 
 
-def start_server(model_id, profile_id, ctx, rpc_hosts=(), rpc_peers=(), thinking=None):
+def check_start(model_id, profile_id, ctx):
+    """Everything start_server checks before spawning: run it before asking other PCs to lend their GPU.
+    Returns (model, profile, ctx, model path)."""
     exe = server_exe()
     if not exe:
         raise FileNotFoundError("llama-server.exe yok: önce bu PC'ye llama.cpp kur")
@@ -445,7 +478,12 @@ def start_server(model_id, profile_id, ctx, rpc_hosts=(), rpc_peers=(), thinking
     if code is not None and not _alive("server"):
         raise RuntimeError(f"{CFG['llm']['server_port']} portunda ikiz dışında bir llama-server çalışıyor "
                            "(ör. C:\\llm\\llm-baslat.ps1); önce onu kapat")
-    args = _args_for(m, p, ctx, loc["path"], rpc_hosts, thinking)
+    return m, p, ctx, loc["path"]
+
+
+def start_server(model_id, profile_id, ctx, rpc_hosts=(), rpc_peers=(), thinking=None):
+    m, p, ctx, path = check_start(model_id, profile_id, ctx)
+    args = _args_for(m, p, ctx, path, rpc_hosts, thinking)
     _spawn("server", args, model_id=m["id"], model_name=m["name"], profile=p["id"], profile_label=p.get("label"),
            ctx=ctx, rpc=list(rpc_peers), thinking=thinking)
     CFG["llm"]["last"] = {"model": m["id"], "profile": p["id"], "ctx": ctx, "thinking": thinking}
@@ -557,7 +595,21 @@ def cancel_download(model_id):
 
 
 def _hf_url(m, f):
-    return f"https://huggingface.co/{f.get('repo') or m['repo']}/resolve/{f.get('rev', 'main')}/{f['path']}"
+    # pinned to the catalog's commit: a re-upload on Hugging Face can never mix into a resumed download
+    rev = f.get("rev") or m.get("rev") or "main"
+    return f"https://huggingface.co/{f.get('repo') or m['repo']}/resolve/{rev}/{f['path']}"
+
+
+def _verify(f, path, st=None):
+    """sha256 of a finished file against the catalog (only for the catalog's own upload; alt_sizes are older ones)."""
+    from .toolbox import sha256_file
+    if not f.get("sha256") or path.stat().st_size != f.get("size"):
+        return
+    if st is not None:
+        st["detail"] = f"doğrulanıyor: {path.name}"
+    if sha256_file(path) != f["sha256"]:
+        path.unlink()
+        raise RuntimeError(f"{path.name}: sha256 tutmadı (bozuk ya da farklı dosya), silindi")
 
 
 def model_files(model_id):
@@ -598,6 +650,9 @@ def _download(m):
         if lan:
             # another PC has it: copy at LAN speed instead of downloading from Hugging Face
             peer, files = lan
+            want = {_local_name(f).lower(): f for f in m["files"]}
+            if any(f["rel"].lower() not in want for f in files):  # only the catalog's own file names, no paths
+                raise RuntimeError(f"{peer['name']} beklenmeyen dosya adları gönderdi")
             have = _local_files(max_age=0)
             todo = [f for f in files if not (have.get(f["rel"].lower()) and have[f["rel"].lower()]["size"] == f["size"])]
             st.update(source=f"LAN: {peer['name']}", total=sum(f["size"] for f in files),
@@ -606,6 +661,12 @@ def _download(m):
             tmp.mkdir(exist_ok=True)
             try:
                 toolbox.pull(peer, "", todo, tmp, st, src_key="src")
+            except BaseException:
+                shutil.rmtree(tmp, ignore_errors=True)
+                raise
+            try:
+                for f in todo:
+                    _verify(want[f["rel"].lower()], tmp / f["rel"], st)
             except BaseException:
                 shutil.rmtree(tmp, ignore_errors=True)
                 raise
@@ -627,6 +688,7 @@ def _download(m):
                 continue
             st["file"] = name
             _fetch(_hf_url(m, f), base / name, f.get("size"), st, done_before)
+            _verify(f, base / name, st)
             done_before += (base / name).stat().st_size
         _scan["files"] = None
         st.update(state="done", done=st["total"], speed=0)

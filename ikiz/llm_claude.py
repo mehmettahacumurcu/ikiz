@@ -6,6 +6,7 @@ Every call counts against the user's Claude plan, so callers keep the prompts sh
 """
 import asyncio
 import json
+import secrets
 import subprocess
 import time
 
@@ -46,13 +47,19 @@ async def ask(prompt, system=CONSULT_SYSTEM, model="sonnet", effort="low", timeo
         raise FileNotFoundError(info.get("error") or "Claude Code bu PC'de bulunamadı")
     if info.get("logged_in") is False:
         raise PermissionError(runs.NOT_LOGGED_IN)
+    if model and not runs._MODEL_RE.match(model):
+        raise ValueError(f"Geçersiz Claude modeli: {model}")
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    # the system prompt goes in a file and the question on stdin: no user text on the command line, which a
+    # .cmd-shimmed CLI would hand to cmd.exe
+    sys_file = WORK_DIR / f"system-{secrets.token_hex(6)}.txt"
+    sys_file.write_text(system, encoding="utf-8")
     argv = runs._argv(info["path"]) + ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config",
-                                       "--no-session-persistence", "--system-prompt", system]
+                                       "--no-session-persistence", "--system-prompt-file", str(sys_file)]
     if model:
         argv += ["--model", model]
     if effort and effort in (info.get("efforts") or []):
         argv += ["--effort", effort]
-    WORK_DIR.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     proc = subprocess.Popen(argv, cwd=WORK_DIR, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             creationflags=NO_WINDOW, env=runs._child_env())
@@ -61,6 +68,8 @@ async def ask(prompt, system=CONSULT_SYSTEM, model="sonnet", effort="low", timeo
     except (asyncio.CancelledError, asyncio.TimeoutError):
         kill_tree(proc.pid)
         raise
+    finally:
+        sys_file.unlink(missing_ok=True)
     text = out.decode("utf-8", "replace").strip()
     data = None
     for line in reversed(text.splitlines()):

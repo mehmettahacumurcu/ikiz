@@ -127,6 +127,8 @@ async def start(model, profile="", ctx=0, wait_sec=240, run=None):
     for pc in [prof["host"], *(prof.get("rpc") or [])]:
         if not _allowed(run, pc):
             raise PermissionError(f"Bu sohbetin {pc} PC'sini kullanma izni yok")
+        if not (sts.get(pc) or {}).get("models_allowed", True):
+            raise PermissionError(f"{pc} modellere kapalı: kullanıcı bu PC'yi panelden kapatmış")
         sv = (sts.get(pc) or {}).get("server") or {}
         if sv.get("running"):
             raise RuntimeError(f"{pc}'de zaten {sv.get('model_name') or sv.get('model_id')} çalışıyor. Önce "
@@ -153,9 +155,20 @@ async def _wait(pc, m, prof, wait_sec):
         await asyncio.sleep(3)
 
 
+async def _models_allowed(pc):
+    """The user's switch on that PC (Claude → Ajan erişimi): a PC closed to models is never touched by these tools."""
+    s = await _agent(pc, "GET", "/api/llm", timeout=10)
+    if not s.get("models_allowed", True):
+        raise PermissionError(f"{pc} modellere kapalı: kullanıcı bu PC'yi panelden kapatmış")
+    return s
+
+
 async def stop(pc, run=None):
     if not _allowed(run, pc):
         raise PermissionError(f"Bu sohbetin {pc} PC'sini kullanma izni yok")
+    s = await _models_allowed(pc)
+    for name in (s.get("server") or {}).get("rpc") or []:  # stopping it also closes these PCs' GPU sharing
+        await _models_allowed(name)
     r = await _agent(pc, "POST", "/api/llm/stop", timeout=30)
     return {"stopped": not r.get("running"), "pc": pc}
 

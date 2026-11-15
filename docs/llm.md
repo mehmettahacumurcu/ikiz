@@ -81,17 +81,31 @@ Listeye alınmayanlar:
 ## Araçlar: taşınabilir kurulum (tools klasörü)
 
 llama.cpp, dört sohbet uygulaması ve ihtiyaç duydukları Node.js ile uv, ikiz klasörünün içindeki `tools\`
-klasöründe yaşar. Bu klasör git'e girmez. Sürümler, indirme adresleri ve sha256 değerleri
-`ikiz/tools_manifest.json` dosyasında sabittir; repo'ya binary konmaz.
+klasöründe yaşar. Bu klasör git'e girmez; repo'ya binary konmaz. Repo'da şunlar durur:
+- `ikiz/tools_manifest.json`: sürümler ve indirme adresleri.
+- `ikiz/tools_hashes.json`: dosyaların sha256 değerleri.
+- `ikiz/locks/`: pi için `package-lock.json`, Hermes için hash'li `requirements` dosyası.
+
 - **Kurulum sırası:** Kurulum sekmesindeki "Kur" ya da "Hepsini kur" düğmesi her araç için sırayla şunları dener:
-  1. **Bu PC'deki aynı sürüm** (ör. `C:\llm\apps\opencode-cli`, `C:\llm\llama`): kopyalanır, kaynağa dokunulmaz.
+  1. **Bu PC'deki kopya:** Yalnız sabit disklerde aranır (ör. `C:\llm\apps\opencode-cli`, `C:\llm\llama`).
+     Dosyaları sabit hash'lerle tutarsa kopyalanır. Kaynağa dokunulmaz, sürüm öğrenmek için hiçbir şey çalıştırılmaz.
   2. **Ağdaki başka bir ikiz PC:** O PC'nin `tools\<id>` klasörü tek parça bir akışla çekilir.
-  3. **Resmi kaynak:** GitHub sürümleri, nodejs.org, npm, PyPI (uv ile). Zip dosyalarının sha256'sı doğrulanır.
-- **Hermes'in LAN kopyası:** Python ortamı kopyalandığı PC'nin klasör yolunu içerdiği için, kopyadan sonra uv ile
-  o PC'ye uyarlanır.
-- **Modeller:** Model indirirken de önce LAN'a bakılır. Başka bir PC'de varsa oradan kopyalanır (testte
-  ~72 MB/s; Hugging Face'te ~1.1 MB/s ölçülmüştü). "Bu PC'nin modellerini LAN'dan getir" düğmesi, bu PC'de
-  çalışacak profili olan ama burada eksik olan modelleri diğer PC'den çeker.
+  3. **Resmi kaynak:**
+     - GitHub sürümleri ve nodejs.org: zip'in sha256'sı doğrulanır.
+     - pi: `npm ci` lock dosyasıyla kurulur (paket bütünlüğü kontrol edilir).
+     - Hermes: `uv pip install --require-hashes` ile kurulur.
+- **Doğrulama ve değiştirme:**
+  - Kaynak ne olursa olsun yeni kopya `tools_hashes.json` ile doğrulanır. llama.cpp'de CUDA 13.4 ve 12.4 paketlerinin
+    ikisi de kabul edilir.
+  - Eski kopya ancak yenisi yerine oturunca silinir.
+  - Programı çalışan bir araç (açık bir sohbet penceresi, llama-server) güncellenmez.
+- **Hermes:** Python ortamı olduğu için LAN'dan kopyalanmaz. Her PC'de PyPI'dan hash'li olarak kurulur.
+- **Modeller:**
+  - Önce LAN'a bakılır: başka bir PC'de varsa oradan kopyalanır (testte ~72 MB/s; Hugging Face'te ~1.1 MB/s).
+  - Hugging Face indirmeleri katalogdaki commit'e (`rev`) sabitlenir.
+  - Her iki yolda da dosyanın sha256'sı katalogla karşılaştırılır.
+  - "Bu PC'nin modellerini LAN'dan getir" düğmesi, bu PC'de çalışacak profili olan ama burada eksik olan modelleri
+    diğer PC'den çeker.
 - **Format sonrası (PC2):**
   1. `kur.ps1` ile ikiz'i kur.
   2. Panelde LLM → Kurulum → PC2 → "Hepsini kur". Testte PC2'deki 7 aracın tamamı PC1'den ~2 dakikada geldi.
@@ -103,7 +117,8 @@ silinebilir. Cevaplar akışlı gelir. Düşünme metni cevaptan ayrı, katlanab
 - **Düşünme:** Kapalı / Düşük (~1k token) / Orta (~4k) / Yüksek (sınırsız). Her model kendi mekanizmasıyla
   ayarlanır:
   - Qwen3.5/3.6 ve Gemma 4: `enable_thinking`.
-  - Qwen3.8: `reasoning_effort`; seviyeler none / low / medium / xhigh değerlerine eşlenir.
+  - Qwen3.8: Düşük / Orta / Yüksek → `reasoning_effort` low / medium / xhigh. Kapalı → `enable_thinking: false`
+    (şablon `none` değerini kabul etmiyor).
   - gpt-oss: `reasoning_effort` low/medium/high; düşünme kapatılamaz.
 
   Düşünme açıkken ve kapalıyken modelin önerdiği farklı sampling ayarları kullanılır. Bütçe dolunca ikiz llama-server'a "düşünmeyi bitir" der (`reasoning_control`). Bütçeyi
@@ -131,8 +146,10 @@ satırına çeviriyor. Bunun nedenleri:
 |---|---|
 | Qwen3.6 35B-A3B, PC1 tek, 64k | 21 sn'de yüklendi, sohbet ~130 t/s; Düşük, Kapalı ve bütçe kesme (40 token) çalıştı |
 | Qwen3.8 27B, PC1 + PC2 (RPC), 32k | PC2 paylaşımı kendiliğinden açıldı, 34 sn'de yüklendi, ~22.7 t/s; durdurunca PC2 paylaşımı kapandı |
+| Qwen3.8 27B, PC1 + PC2 (RPC), **256k** (KV q4_0, `--fit`, `ctx-checkpoints 4`) | 28 sn'de yüklendi; kısa sohbette ~9–11 t/s. 192.811 token'lık prompt'ta iğne testi geçti: prompt işleme 271 t/s (~12 dk), üretim 7.35 t/s. KV q8_0 ile ~6 t/s'de kaldığı için q4_0 seçildi |
+| İnceleme düzeltmeleri (15 Kasım) | Geçersiz context RPC açmadan reddedildi. llama-server öldürülünce PC2'deki paylaşım kendiliğinden kapandı. Anahtarsız istek 401 aldı. Akış sürerken yapılan yeniden adlandırma ve cevap birlikte kaydedildi. pi `npm ci` + lock ile, Hermes `--require-hashes` ile kuruldu. PC2'de 7 araç hash doğrulamalı akışla 161 sn'de geldi; llama.cpp CUDA 12.4 olarak doğrulandı |
 | Qwen3.6 35B-A3B, PC2 tek, 32k (dosya `B:\llm-models-dl`) | 63 sn'de yüklendi, ~25.7 t/s; sohbet PC1'deki panelden yapıldı |
-| Qwen3.8 27B, PC1 tek, 16k (`--fit`) | Düşünme Kapalı → `reasoning_effort=none` (düşünme yok), Düşük → kısa düşünme |
+| Qwen3.8 27B, PC1 tek, 16k (`--fit`) | Düşük → kısa düşünme. Kapalı artık `enable_thinking: false` ile; ilk denemedeki `reasoning_effort=none` şablonda geçersiz çıktı |
 | Durdur düğmesi | Yarım cevap "durduruldu" olarak kaydedildi |
 | Geçmiş | Kaydetme, yeniden açma ve silme çalıştı |
 | İndirici | 11 MB'lık bir HF parçası 6 paralel parçayla indirildi |
@@ -151,8 +168,15 @@ Bu iş `claude/llm-bolumu-780a2e` dalında (`feat/uzak-gelistirme` tabanlı). Ta
    panel bu durumu "ikiz dışında bir llama-server çalışıyor" diye gösterir.
 5. Windows Akıllı Uygulama Denetimi 15 Kasım'da PC1'de llama.cpp'yi engelledi; kullanıcı ayarı kapattı ve
    şu an iki PC'de de kapalı. LAPTOP gibi yeni bir PC'de açıksa Kurulum sekmesi uyarır.
-6. GPU paylaşımı (`ggml-rpc-server`) artık `0.0.0.0` yerine PC'nin LAN IP'sine bağlanıyor. İstersen güvenlik
-   duvarında 50052'yi yalnız 192.168.1.100'e açabilirsin; bunu ikiz yapmaz.
+6. GPU paylaşımı (`ggml-rpc-server`):
+   - Artık `0.0.0.0` yerine PC'nin LAN IP'sine bağlanıyor; modeli çalıştıran PC tam o adrese bağlanıyor.
+   - Model durunca, başlatma hata verince ya da llama-server çökünce kendiliğinden kapanıyor.
+   - İstersen güvenlik duvarında 50052'yi yalnız 192.168.1.100'e açabilirsin; bunu ikiz yapmaz.
+   ikiz'in başlattığı llama-server'lar artık bir API anahtarı istiyor (`/health` hariç):
+   - Anahtar ikiz token'ından türetiliyor ve `logs\llm-api-key.txt` dosyasında duruyor.
+   - ikiz'in açtığı sohbet uygulamalarına anahtar kendiliğinden veriliyor.
+   - Kullanıcının kendi `C:\llm\apps` ayarları ikiz'in sunucusuna bağlanmak isterse bu anahtarı kullanmalı. Kendi
+     `llm-baslat.ps1` router'ı etkilenmez.
 7. Canlıya geçince her PC'de LLM → Kurulum → "Hepsini kur" bir kez çalıştırılmalı: araçlar `C:\ikiz\tools`
    (PC2'de `D:\dev\ikiz\tools`) içine gelir. PC1'de bu işlem `C:\llm` kopyalarından, PC2'de PC1'den yapılır;
    internetten bir şey inmez. Bu yapılana kadar ikiz eski `<sürücü>:\llm\llama` kurulumunu kullanmaya devam eder.

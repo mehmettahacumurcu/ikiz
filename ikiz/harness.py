@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -120,7 +121,7 @@ def _opencode(m, base, ctx, session):
     cfg = {
         "$schema": "https://opencode.ai/config.json",
         "provider": {"ikiz": {"npm": "@ai-sdk/openai-compatible", "name": "ikiz (yerel model)",
-                              "options": {"baseURL": f"{base}/v1", "apiKey": "yerel"},
+                              "options": {"baseURL": f"{base}/v1", "apiKey": llm.api_key()},
                               "models": {m["id"]: {"name": m["name"], "tool_call": True, "reasoning": think,
                                                    "limit": {"context": ctx, "output": out}}}}},
         "model": f"ikiz/{m['id']}", "small_model": f"ikiz/{m['id']}",
@@ -141,7 +142,7 @@ def _goose(m, base, ctx, session):
             "--with-extension", f'ikiz-claude:{ext} "{_python()}" "{MCP_LOCAL}"']
     if session:
         args += ["--resume", "--session-id", session]
-    return args, {"OPENAI_HOST": base, "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": "yerel",
+    return args, {"OPENAI_HOST": base, "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": llm.api_key(),
                   "GOOSE_PROVIDER": "openai", "GOOSE_MODEL": m["id"], "GOOSE_CONTEXT_LIMIT": str(ctx)}
 
 
@@ -149,7 +150,7 @@ def _pi(m, base, ctx, session):
     home = toolbox.home_dir("pi")
     think, out = _model_cfg(m, ctx)
     models = {"providers": {"ikiz": {
-        "baseUrl": f"{base}/v1", "api": "openai-completions", "apiKey": "yerel",
+        "baseUrl": f"{base}/v1", "api": "openai-completions", "apiKey": llm.api_key(),
         # the thinking level is set when ikiz starts the server; pi must not send its own reasoning fields
         "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": False},
         "models": [{"id": m["id"], "name": m["name"], "reasoning": think, "input": ["text"],
@@ -175,7 +176,7 @@ def _hermes(m, base, ctx, session):
         f"  default: {_yaml_str(m['id'])}\n"
         "  provider: custom\n"
         f"  base_url: {_yaml_str(base + '/v1')}\n"
-        "  api_key: no-key-required\n"
+        f"  api_key: {_yaml_str(llm.api_key())}\n"
         f"  context_length: {ctx}\n"
         "mcp_servers:\n"
         "  ikiz-claude:\n"
@@ -207,6 +208,7 @@ def launch(hid, model_pc, port, model_id, ctx=None, session=None):
         full_env.pop(k, None)
     proc = subprocess.Popen(exe + args, cwd=work_dir(), env=full_env, creationflags=NEW_CONSOLE)
     CFG["llm"]["harness"] = hid
+    _forget_sessions()
     return {"ok": True, "pid": proc.pid, "harness": h["name"], "pc": CFG["name"], "model": m["name"], "endpoint": base}
 
 
@@ -256,7 +258,26 @@ def _pi_sessions():
     return out
 
 
-def sessions(limit=40):
+_sess = {"ts": 0, "data": None}
+_sess_lock = threading.Lock()
+
+
+def sessions(limit=40, fresh=False):
+    """Sessions of the harnesses ikiz runs, cached ~60 s: listing starts each harness' CLI, and the panel asks often.
+    One listing at a time; callers that arrive meanwhile get its result."""
+    with _sess_lock:
+        if not fresh and _sess["data"] is not None and time.time() - _sess["ts"] < 60:
+            return _sess["data"]
+        data = _list_sessions(limit)
+        _sess.update(ts=time.time(), data=data)
+        return data
+
+
+def _forget_sessions():
+    _sess["data"] = None
+
+
+def _list_sessions(limit=40):
     """Sessions of the harnesses ikiz runs (their homes are ikiz's own), newest first."""
     out = []
     for hid in IDS:
@@ -299,7 +320,8 @@ def delete_session(hid, sid):
     _h(hid)
     if not _exe(hid):
         raise FileNotFoundError(f"{hid} bu PC'de kurulu değil")
-    found = next((s for s in sessions(500) if s["harness"] == hid and s["id"] == sid), None)
+    found = next((s for s in sessions(500, fresh=True) if s["harness"] == hid and s["id"] == sid), None)
+    _forget_sessions()
     if not found:
         raise LookupError("Oturum bulunamadı")
     if hid == "pi":

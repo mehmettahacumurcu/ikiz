@@ -335,7 +335,7 @@ function llmThinkOptions(x) {
   const kind = x?.thinking?.type || "none";
   if (kind === "none") return [];
   let lv = thinkLevels();
-  if (kind === "effort" && !x.thinking.map?.off) lv = lv.filter((l) => l.id !== "off");
+  if ((kind === "effort" || kind === "system") && !x.thinking.map?.off && !x.thinking.off) lv = lv.filter((l) => l.id !== "off");
   return lv;
 }
 
@@ -554,7 +554,7 @@ function llmRenderChatChrome() {
   const kind = x?.thinking?.type || "none";
   let lv = thinkLevels();
   if (kind === "none") lv = [];
-  if (kind === "effort" && !x.thinking.map?.off) lv = lv.filter((l) => l.id !== "off");
+  if ((kind === "effort" || kind === "system") && !x.thinking.map?.off && !x.thinking.off) lv = lv.filter((l) => l.id !== "off");
   const th = $("#lc-think");
   const thH = lv.length ? lv.map((l) => `<option value="${l.id}">Düşünme: ${esc(l.label)}</option>`).join("") : `<option value="">Düşünme yok</option>`;
   if (th.dataset.h !== thH) {

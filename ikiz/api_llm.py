@@ -160,24 +160,31 @@ async def start(body: dict):
     """Starts a catalog model with one of its profiles on this PC; peers named in the profile lend their GPU first."""
     m = llm.find_model(body["model_id"])
     prof = llm.profile_of(m, body["profile_id"])
+    # every local check first: no other PC is asked to share its GPU for a start that cannot work
+    await asyncio.to_thread(llm.check_start, m["id"], prof["id"], body.get("ctx"))
     hosts, peers = [], []
     mine = llm.engine_version()
-    for name in prof.get("rpc") or []:
-        p, info = await _peer_post(name, "/api/llm/rpc/start", {"used_by": CFG["name"]})
-        if info.get("version") and mine and info["version"] != mine:
-            bus.emit("llm", "llama.cpp sürümleri farklı", f"{CFG['name']} {mine}, {name} {info['version']}: RPC "
-                     "çalışmayabilir; iki PC'de aynı sürümü kur", "warn")
-        host, port = _host_of(p), info.get("port") or CFG["llm"]["rpc_port"]
-        for _ in range(20):
-            if await asyncio.to_thread(_port_open, host, port):
-                break
-            await asyncio.sleep(0.5)
-        else:
-            raise ConnectionError(f"{name} GPU paylaşımı ({host}:{port}) açılmadı")
-        hosts.append(f"{host}:{port}")
-        peers.append(name)
-    return await asyncio.to_thread(llm.start_server, m["id"], prof["id"], body.get("ctx"), hosts, peers,
-                                   body.get("thinking"))
+    try:
+        for name in prof.get("rpc") or []:
+            p, info = await _peer_post(name, "/api/llm/rpc/start", {"used_by": CFG["name"]})
+            peers.append(name)
+            if info.get("version") and mine and info["version"] != mine:
+                bus.emit("llm", "llama.cpp sürümleri farklı", f"{CFG['name']} {mine}, {name} {info['version']}: RPC "
+                         "çalışmayabilir; iki PC'de aynı sürümü kur", "warn")
+            # the address the rpc-server bound to (a PC with several adapters may differ from its panel URL)
+            host, port = info.get("host") or _host_of(p), info.get("port") or CFG["llm"]["rpc_port"]
+            for _ in range(20):
+                if await asyncio.to_thread(_port_open, host, port):
+                    break
+                await asyncio.sleep(0.5)
+            else:
+                raise ConnectionError(f"{name} GPU paylaşımı ({host}:{port}) açılmadı")
+            hosts.append(f"{host}:{port}")
+        return await asyncio.to_thread(llm.start_server, m["id"], prof["id"], body.get("ctx"), hosts, peers,
+                                       body.get("thinking"))
+    except BaseException:
+        await asyncio.to_thread(llm.release_peers, peers)  # nothing may stay shared after a failed start
+        raise
 
 
 @router.post("/stop")

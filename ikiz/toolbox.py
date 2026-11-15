@@ -1,18 +1,22 @@
-"""Portable, version-pinned tools in <ikiz>\\tools\\<id> (llama.cpp, chat harnesses and what they need).
+"""Portable, version-pinned tools in <ikiz>/tools/<id> (llama.cpp, chat harnesses and what they need).
 
 Nothing is installed system-wide: no PATH, no user profile; the harnesses keep their settings and sessions under
-tools\\<id>\\home too (harness.py points them there with environment variables). tools\\ is git-ignored; the
-pinned versions, URLs and hashes are in tools_manifest.json.
+tools/<id>/home too (harness.py points them there with environment variables). tools/ is git-ignored; the pinned
+versions and URLs are in tools_manifest.json, the file hashes in tools_hashes.json, the npm / PyPI locks in locks/.
 
 install(id) tries, in order:
-  1. local: a copy of the same version already on this PC (e.g. C:\\llm\\apps\\opencode-cli) is copied in;
-  2. LAN: another ikiz PC that has tools\\<id> at the same version - this PC pulls it file by file over HTTP
-     (GET <peer>/api/files/download), so a PC that was just formatted gets everything back at LAN speed;
-  3. internet: the official download (zip with sha256 check, npm registry, PyPI through uv).
+  1. local: a copy already on a fixed drive of this PC (e.g. C:\\llm\\apps\\opencode-cli) whose files match the
+     pinned hashes (nothing is run to find out);
+  2. LAN: another ikiz PC that has tools/<id> - pulled as one uncompressed zip stream, then hash-checked;
+  3. internet: the official download (zip with sha256 check; npm ci with the lockfile; PyPI through uv with
+     --require-hashes).
+A tool is swapped in only after the new copy passed; the old one is kept until then, and a tool whose program is
+running is not replaced.
 """
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -27,17 +31,28 @@ import psutil
 
 from .config import CFG, TOOLS_DIR
 from .events import bus
-from .system import NO_WINDOW
+from .system import NO_WINDOW, kill_tree
 
-MANIFEST_PATH = Path(__file__).with_name("tools_manifest.json")
+HERE = Path(__file__).parent
+MANIFEST_PATH = HERE / "tools_manifest.json"
+HASHES_PATH = HERE / "tools_hashes.json"
+LOCKS = HERE / "locks"
 VERSION_FILE = ".ikiz-version"
 ROOT_FILE = ".ikiz-root"  # the tools folder the tool was installed in (venvs keep absolute paths)
+SKIP_DIRS = ("home", "cache", "npm-cache")  # own settings/sessions and download caches: never copied
 jobs = {}  # tool id -> {"state", "detail", "done", "total", "source", "error"}
 _lock = threading.Lock()
 
 
 def manifest():
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))["tools"]
+
+
+def hashes(tid):
+    try:
+        return json.loads(HASHES_PATH.read_text(encoding="utf-8"))["tools"].get(tid)
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def tool(tid):
@@ -52,7 +67,7 @@ def tool_dir(tid):
 
 
 def home_dir(tid):
-    """Where a harness keeps its own settings and sessions (inside tools\\, not the user profile)."""
+    """Where a harness keeps its own settings and sessions (inside tools/, not the user profile)."""
     d = tool_dir(tid) / "home"
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -86,17 +101,49 @@ def status():
     return {"pc": CFG["name"], "tools_dir": str(TOOLS_DIR), "tools": out}
 
 
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while chunk := fh.read(1 << 23):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_dir(tid, d):
+    """Name of the pinned variant whose files all match inside folder d; raises when none does.
+    Tools without file hashes (Hermes) were verified by their installer and pass here."""
+    sets = hashes(tid)
+    if not sets:
+        return "-"
+    bad = None
+    for v in sets:
+        for rel, want in v["files"].items():
+            p = Path(d) / rel
+            if not p.is_file() or sha256_file(p) != want:
+                bad = rel
+                break
+        else:
+            return v.get("variant") or "ok"
+    raise RuntimeError(f"{tool(tid)['name']}: {bad} beklenen dosyayla aynı değil (bozuk ya da farklı sürüm)")
+
+
+# ---- serving a tool to another PC -------------------------------------------
+
 def files_of(tid):
-    """For a peer pulling this tool: [{rel, size}] of tools\\<id> (the harness' own home folder is left out)."""
+    """For a peer pulling this tool: [{rel, size}] of tools/<id> (home and caches left out)."""
+    t = tool(tid)
     if not path_of(tid):
         raise FileNotFoundError(f"{tid} bu PC'de kurulu değil")
+    if t.get("lan") is False:
+        raise FileNotFoundError(f"{tid} LAN üzerinden kopyalanmaz")
     base = tool_dir(tid)
     out = []
     for dirpath, dirs, names in os.walk(base):
         # uv links cpython-3.12-... to cpython-3.12.N-... with a junction: copy the real folder only
         dirs[:] = [d for d in dirs if not os.path.isjunction(os.path.join(dirpath, d))]
         rel_dir = Path(dirpath).relative_to(base)
-        if rel_dir.parts[:1] in (("home",), ("cache",), ("npm-cache",)):  # own settings/sessions, download caches
+        if rel_dir.parts[:1] and rel_dir.parts[0] in SKIP_DIRS:
+            dirs[:] = []
             continue
         for n in names:
             p = Path(dirpath) / n
@@ -107,8 +154,8 @@ def files_of(tid):
 class _Pipe:
     """A write-only file object that hands zipfile's output to a generator (no seek: zipfile then streams)."""
 
-    def __init__(self, q):
-        self.q, self.pos, self.buf = q, 0, bytearray()
+    def __init__(self, q, stop):
+        self.q, self.stop, self.pos, self.buf = q, stop, 0, bytearray()
 
     def write(self, b):
         self.buf += b
@@ -121,36 +168,52 @@ class _Pipe:
         return self.pos
 
     def flush(self):
-        if self.buf:
-            self.q.put(bytes(self.buf))
-            self.buf = bytearray()
+        if not self.buf:
+            return
+        data, self.buf = bytes(self.buf), bytearray()
+        while True:  # never block forever: the reader may have gone away
+            if self.stop.is_set():
+                raise RuntimeError("alıcı bağlantıyı kapattı")
+            try:
+                self.q.put(data, timeout=1)
+                return
+            except queue.Full:
+                continue
 
 
 def archive(tid):
     """tools/<id> as one uncompressed zip stream: a peer copies thousands of small files (node_modules) in one
-    request instead of one request per file."""
-    import queue
+    request instead of one request per file. A client that disconnects stops the writer thread too."""
     info = files_of(tid)
     base = Path(info["root"])
-    q = queue.Queue(maxsize=32)
+    q, stop = queue.Queue(maxsize=32), threading.Event()
 
     def work():
         try:
-            with zipfile.ZipFile(_Pipe(q), "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+            with zipfile.ZipFile(_Pipe(q, stop), "w", zipfile.ZIP_STORED, allowZip64=True) as z:
                 for f in info["files"]:
+                    if stop.is_set():
+                        return
                     z.write(base / f["rel"], f["rel"])
-        except Exception as e:  # noqa: BLE001 - the reader gets a truncated zip and fails
-            q.put(e)
-        q.put(None)
+            q.put(None)
+        except Exception as e:  # noqa: BLE001 - the reader gets a truncated zip and fails its checks
+            if not stop.is_set():
+                q.put(e)
 
-    threading.Thread(target=work, daemon=True).start()
-    while True:
-        item = q.get()
-        if item is None:
-            return
-        if isinstance(item, Exception):
-            raise item
-        yield item
+    threading.Thread(target=work, daemon=True, name=f"archive-{tid}").start()
+    try:
+        while True:
+            try:
+                item = q.get(timeout=120)
+            except queue.Empty:
+                raise RuntimeError("arşiv oluşturulamadı (zaman aşımı)") from None
+            if item is None:
+                return
+            if isinstance(item, Exception):
+                raise item
+            yield item
+    finally:
+        stop.set()
 
 
 # ---- install --------------------------------------------------------------
@@ -169,6 +232,14 @@ def install(tid, force=False):
     return jobs[tid]
 
 
+def _wait(tid):
+    while jobs.get(tid, {}).get("state") == "running":
+        time.sleep(1)
+    j = jobs.get(tid) or {}
+    if j.get("state") == "error":
+        raise RuntimeError(f"{tool(tid)['name']} kurulamadı: {j.get('error')}")
+
+
 def install_many(ids):
     """Installs several tools one after another (dependencies first) in one background thread."""
     order = []
@@ -182,8 +253,10 @@ def install_many(ids):
             if path_of(tid):
                 continue
             install(tid)
-            while jobs.get(tid, {}).get("state") == "running":
-                time.sleep(1)
+            try:
+                _wait(tid)
+            except RuntimeError:
+                pass  # shown on that tool's row; the others still get installed
     threading.Thread(target=run, daemon=True).start()
     return order
 
@@ -191,12 +264,11 @@ def install_many(ids):
 def _install(tid):
     j, t = jobs[tid], tool(tid)
     try:
-        for dep in t.get("needs", []):
+        for dep in t.get("needs", []):  # through install(): one job (and one .part folder) per tool at a time
             if not path_of(dep):
                 j["detail"] = f"önce {tool(dep)['name']} kuruluyor"
-                _install_one(dep, jobs.setdefault(dep, {"state": "running", "detail": "", "done": 0, "total": 0,
-                                                         "source": None, "error": None}))
-                jobs[dep]["state"] = "done"
+                install(dep)
+                _wait(dep)
         _install_one(tid, j)
         j.update(state="done", detail=f"{t['name']} {t['version']} kuruldu ({j['source']})")
         bus.emit("llm", f"{t['name']} kuruldu", f"{t['version']} · kaynak: {j['source']}", "success")
@@ -208,25 +280,33 @@ def _install(tid):
 def _install_one(tid, j):
     t = tool(tid)
     dest = tool_dir(tid)
+    _not_running(tid, dest)
     tmp = TOOLS_DIR / f".{tid}.part"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     try:
         j["source"] = None
-        src = _local_copy(t)
+        src = _local_copy(tid, t)
         if src:
             j.update(source=f"bu PC: {src}", detail=f"kopyalanıyor: {src}")
             shutil.copytree(src, tmp, dirs_exist_ok=True)
-        elif _from_lan(tid, t, tmp, j):
-            pass
-        else:
+        elif t.get("lan") is False or not _from_lan(tid, t, tmp, j):
             _from_internet(tid, t, tmp, j)
-        _finish(tid, t, tmp, dest)
+        _finish(tid, t, tmp, dest, j)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _finish(tid, t, tmp, dest):
+def _not_running(tid, dest):
+    """A tool whose program runs (a harness window, llama-server...) is not replaced under it."""
+    root = os.path.normcase(str(dest.resolve())) + os.sep
+    for p in psutil.process_iter(["exe", "name"]):
+        exe = p.info.get("exe")
+        if exe and os.path.normcase(exe).startswith(root):
+            raise RuntimeError(f"{tool(tid)['name']} şu an çalışıyor ({p.info.get('name')}); kapatıp tekrar dene")
+
+
+def _finish(tid, t, tmp, dest, j):
     if not (tmp / t["check"]).exists():
         # an archive that wraps everything in one folder: use the folder that holds the check file
         hit = next(tmp.rglob(Path(t["check"]).name), None)
@@ -236,33 +316,49 @@ def _finish(tid, t, tmp, dest):
         for _ in Path(t["check"]).parent.parts:
             inner = inner.parent
         tmp = inner
-    old_root = (tmp / ROOT_FILE).read_text(encoding="utf-8").strip() if (tmp / ROOT_FILE).exists() else None
-    keep_home = dest / "home"
-    if dest.exists():
-        for p in dest.iterdir():  # replace the tool but keep its settings and sessions
-            if p.name != "home":
-                shutil.rmtree(p) if p.is_dir() else p.unlink()
+    j["detail"] = "doğrulanıyor"
+    variant = verify_dir(tid, tmp)
+    if variant not in ("-", "ok"):
+        j["source"] = f"{j['source']} · {variant}"
+    _not_running(tid, dest)
+    # swap: the old copy is kept aside until the new one is in place
     dest.mkdir(parents=True, exist_ok=True)
-    for p in list(tmp.iterdir()):
-        if p.name == "home" and keep_home.exists():
-            continue
-        shutil.move(str(p), str(dest / p.name))
-    if old_root and os.path.normcase(old_root) != os.path.normcase(str(TOOLS_DIR)):
-        _relocate(tid, t, dest)
-    (dest / VERSION_FILE).write_text(t["version"], encoding="utf-8")
-    (dest / ROOT_FILE).write_text(str(TOOLS_DIR), encoding="utf-8")
+    old = TOOLS_DIR / f".{tid}.old"
+    shutil.rmtree(old, ignore_errors=True)
+    old.mkdir()
+    moved = []
+    try:
+        for p in list(dest.iterdir()):
+            if p.name != "home":
+                shutil.move(str(p), str(old / p.name))
+                moved.append(p.name)
+        for p in list(tmp.iterdir()):
+            if p.name == "home":
+                continue
+            shutil.move(str(p), str(dest / p.name))
+        if t.get("pypi") or t.get("requirements"):
+            _relocate(tid, t, dest)
+        (dest / VERSION_FILE).write_text(t["version"], encoding="utf-8")
+        (dest / ROOT_FILE).write_text(str(TOOLS_DIR), encoding="utf-8")
+    except BaseException:
+        for p in list(dest.iterdir()):  # put the old copy back
+            if p.name != "home":
+                shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+        for name in moved:
+            shutil.move(str(old / name), str(dest / name))
+        raise
+    finally:
+        shutil.rmtree(old, ignore_errors=True)
 
 
 def _relocate(tid, t, dest):
-    """A Python venv copied from another PC still points at that PC's folders (uv's Windows launchers embed the base
-    interpreter's path): recreate the launchers and pyvenv.cfg here, the installed packages stay as they are."""
-    if not t.get("pypi"):
-        return
+    """A Python venv built in another folder (the .part folder, or another PC) still points there: uv's Windows
+    launchers embed the base interpreter's path. Recreate the launchers and pyvenv.cfg here; packages stay."""
     uv = path_of("uv")
-    py = next((d / "python.exe" for d in sorted((dest / "python").glob("cpython-*")) if re.match(r"cpython-\d+\.\d+\.\d+", d.name)
-               and (d / "python.exe").exists()), None)
+    py = next((d / "python.exe" for d in sorted((dest / "python").glob("cpython-*"))
+               if re.match(r"cpython-\d+\.\d+\.\d+", d.name) and (d / "python.exe").exists()), None)
     if not uv or not py:
-        raise RuntimeError("kopyalanan Python ortamı bu PC'ye uyarlanamadı (uv ya da Python bulunamadı)")
+        raise RuntimeError("Python ortamı bu klasöre uyarlanamadı (uv ya da Python bulunamadı)")
     env = {**os.environ, "UV_PYTHON_INSTALL_DIR": str(dest / "python"), "UV_NO_CONFIG": "1"}
     r = subprocess.run([str(uv), "venv", str(dest / "venv"), "--python", str(py), "--relocatable", "--allow-existing"],
                        capture_output=True, env=env, timeout=300, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
@@ -270,28 +366,23 @@ def _relocate(tid, t, dest):
         raise RuntimeError("venv uyarlanamadı: " + r.stderr.decode("utf-8", "replace")[-300:])
 
 
-def _drives():
-    return [p.mountpoint for p in psutil.disk_partitions(all=False) if p.fstype and "cdrom" not in p.opts]
+def _fixed_drives():
+    """Local fixed disks only: never USB sticks, network or optical drives."""
+    return [p.mountpoint for p in psutil.disk_partitions(all=False)
+            if p.fstype and "fixed" in (p.opts or "").split(",")]
 
 
-def _version_ok(t, exe):
-    if not t.get("version_re"):
-        return False
-    try:
-        r = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=30, cwd=exe.parent,
-                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
-        return bool(re.search(t["version_re"], (r.stdout or "") + (r.stderr or ""), re.M))
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def _local_copy(t):
+def _local_copy(tid, t):
     for pattern in t.get("local", []):
-        for d in _drives():
+        for d in _fixed_drives():
             src = Path(pattern.replace("{drive}", d.rstrip("\\")))
-            exe = src / t["check"]
-            if exe.is_file() and _version_ok(t, exe):
-                return src
+            if not (src / t["check"]).is_file():
+                continue
+            try:
+                verify_dir(tid, src)  # only files are read and hashed, nothing is run
+            except RuntimeError:
+                continue
+            return src
     return None
 
 
@@ -312,20 +403,31 @@ def _from_lan(tid, t, tmp, j):
                 continue
             with httpx.Client(timeout=30) as c:
                 info = c.get(f"{p['url']}/api/llm/tools/{tid}/files", headers=_headers(p)).json()
+            if not isinstance(info.get("files"), list):
+                continue
         except (httpx.HTTPError, ValueError):
             continue
         j.update(source=f"LAN: {p['name']}", total=sum(f["size"] for f in info["files"]), done=0)
         if not _pull_archive(p, tid, tmp, j):
             pull(p, info["root"], info["files"], tmp, j)  # older agent without /archive
-        return True
+        return True  # the copy is hash-checked in _finish like every other source
     return False
+
+
+def _safe_path(dest, rel):
+    """dest/rel, refusing names that would land outside dest ('..', absolute paths, drive letters)."""
+    out = (Path(dest) / rel).resolve()
+    if Path(dest).resolve() not in out.parents:
+        raise RuntimeError(f"geçersiz dosya yolu: {rel}")
+    return out
 
 
 def _pull_archive(peer, tid, dest, j):
     z = TOOLS_DIR / f".{tid}.lan.zip"
     t0 = time.time()
     try:
-        with httpx.Client(timeout=httpx.Timeout(30, read=300), headers=_headers(peer)) as c,                 c.stream("GET", f"{peer['url']}/api/llm/tools/{tid}/archive") as r:
+        with httpx.Client(timeout=httpx.Timeout(30, read=300), headers=_headers(peer)) as c, \
+                c.stream("GET", f"{peer['url']}/api/llm/tools/{tid}/archive") as r:
             if r.status_code == 404:
                 return False
             r.raise_for_status()
@@ -339,6 +441,8 @@ def _pull_archive(peer, tid, dest, j):
                     j["speed"] = round(j["done"] / max(0.1, time.time() - t0) / 1e6, 1)
         j["detail"] = "açılıyor"
         with zipfile.ZipFile(z) as zf:
+            for name in zf.namelist():
+                _safe_path(dest, name)
             zf.extractall(dest)
         return True
     finally:
@@ -353,7 +457,7 @@ def pull(peer, root, files, dest, j, src_key=None):
         for f in files:
             if j.get("cancel"):
                 raise RuntimeError("İptal edildi")
-            out = dest / f["rel"]
+            out = _safe_path(dest, f["rel"])
             out.parent.mkdir(parents=True, exist_ok=True)
             src = f[src_key] if src_key else str(Path(root) / f["rel"])
             j["detail"] = f"{peer['name']}'den kopyalanıyor: {f['rel']}"
@@ -368,14 +472,6 @@ def pull(peer, root, files, dest, j, src_key=None):
                         j["speed"] = round((j["done"] - base) / max(0.1, time.time() - t0) / 1e6, 1)
             if out.stat().st_size != f["size"]:
                 raise RuntimeError(f"{f['rel']} eksik geldi")
-
-
-def _sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        while chunk := fh.read(1 << 20):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def _from_internet(tid, t, tmp, j):
@@ -399,60 +495,56 @@ def _from_internet(tid, t, tmp, j):
                 if not f.exists():
                     raise RuntimeError(f"{name} indirilemedi")
             j["detail"] = f"doğrulanıyor: {name}"
-            if z.get("sha256") and _sha256(f) != z["sha256"]:
+            if sha256_file(f) != z["sha256"]:
                 f.unlink()
                 raise RuntimeError(f"{name}: sha256 tutmadı (bozuk indirme), silindi")
             j["detail"] = f"açılıyor: {name}"
-            zipfile.ZipFile(f).extractall(tmp)
+            with zipfile.ZipFile(f) as zf:
+                zf.extractall(tmp)
             before += z["size"]
             j["done"] = before
         return
-    if t.get("npm"):
+    if t.get("npm_lock"):
         node = path_of("node")
         if not node:
             raise RuntimeError("Node.js kurulu değil")
         npm = node.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
-        j.update(source="internet (npm)", detail=f"npm install {t['npm']}")
+        for f in ("package.json", "package-lock.json"):  # npm ci installs exactly the lockfile, integrity-checked
+            shutil.copy2(LOCKS / t["npm_lock"] / f, tmp / f)
+        j.update(source="internet (npm, kilitli)", detail=f"npm ci ({t['version']})")
         env = {**os.environ, "npm_config_cache": str(tool_dir("node") / "npm-cache"), "npm_config_update_notifier": "false"}
-        _run([str(node), str(npm), "install", "--prefix", str(tmp), "--no-audit", "--no-fund", "--ignore-scripts",
-              "--omit=dev", t["npm"]], env, j)
+        _run([str(node), str(npm), "ci", "--no-audit", "--no-fund", "--ignore-scripts", "--omit=dev"], env, j, cwd=tmp)
         return
-    if t.get("pypi"):
+    if t.get("requirements"):
         uv = path_of("uv")
         if not uv:
             raise RuntimeError("uv kurulu değil")
-        j.update(source="internet (PyPI)", detail=f"Python {t['python']} ve {t['pypi']} kuruluyor")
+        j.update(source="internet (PyPI, hash'li)", detail=f"Python {t['python']} ve {t['name']} kuruluyor")
         env = {**os.environ, "UV_PYTHON_INSTALL_DIR": str(tmp / "python"), "UV_CACHE_DIR": str(tool_dir("uv") / "cache"),
                "UV_NO_CONFIG": "1"}
-        # build it right where it will live, so the venv's paths are final (a LAN copy fixes pyvenv.cfg instead)
-        final = tool_dir(tid)
-        if final.exists():
-            for p in final.iterdir():
-                if p.name != "home":
-                    shutil.rmtree(p) if p.is_dir() else p.unlink()
-        env["UV_PYTHON_INSTALL_DIR"] = str(final / "python")
-        _run([str(uv), "venv", str(final / "venv"), "--python", t["python"], "--python-preference", "only-managed",
+        _run([str(uv), "venv", str(tmp / "venv"), "--python", t["python"], "--python-preference", "only-managed",
               "--relocatable", "--seed"], env, j)
-        _run([str(uv), "pip", "install", "--python", str(final / "venv" / "Scripts" / "python.exe"), t["pypi"]], env, j)
-        for p in final.iterdir():  # _finish moves tmp -> final: hand it over
-            if p.name != "home":
-                shutil.move(str(p), str(tmp / p.name))
+        # every package pinned with its sha256 (locks/*.txt, from `uv pip compile --generate-hashes`)
+        _run([str(uv), "pip", "install", "--python", str(tmp / "venv" / "Scripts" / "python.exe"), "--require-hashes",
+              "-r", str(LOCKS / t["requirements"])], env, j)
         return
     raise RuntimeError("Bu araç için indirme kaynağı yok")
 
 
-def _run(argv, env, j, timeout=1800):
+def _run(argv, env, j, timeout=1800, cwd=None):
     p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
-                         creationflags=NO_WINDOW, cwd=str(TOOLS_DIR))
+                         creationflags=NO_WINDOW, cwd=str(cwd or TOOLS_DIR))
+    timer = threading.Timer(timeout, kill_tree, args=(p.pid,))  # also fires when the program prints nothing
+    timer.start()
     tail = []
-    t0 = time.time()
-    for raw in iter(p.stdout.readline, b""):
-        line = raw.decode("utf-8", "replace").strip()
-        if line:
-            tail = (tail + [line])[-15:]
-            j["detail"] = line[-200:]
-        if time.time() - t0 > timeout:
-            p.kill()
-            raise TimeoutError("kurulum zaman aşımına uğradı")
-    if p.wait() != 0:
-        raise RuntimeError("komut başarısız: " + " | ".join(tail[-5:]))
+    try:
+        for raw in iter(p.stdout.readline, b""):
+            line = raw.decode("utf-8", "replace").strip()
+            if line:
+                tail = (tail + [line])[-15:]
+                j["detail"] = line[-200:]
+        code = p.wait()
+    finally:
+        timer.cancel()
+    if code != 0:
+        raise RuntimeError("komut başarısız: " + " | ".join(tail[-5:] or [f"çıkış kodu {code}"]))
