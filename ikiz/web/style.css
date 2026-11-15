@@ -193,6 +193,17 @@ details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; margi
 .direction { display: flex; align-items: center; gap: 14px; padding: 16px; border-radius: 12px; background: var(--panel-2); margin-bottom: 10px; }
 .direction .arrow { font-size: 22px; color: var(--faint); }
 .direction.live { outline: 2px solid var(--ok); }
+.ses-dir { padding: 12px 16px; }
+.ses-dir .arrow { font-size: 18px; }
+.ses-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.ses-det { font-size: 12px; overflow-wrap: anywhere; }
+.ses-meter .bar { margin-top: 0; max-width: 360px; }
+.ses-meter .bar i { transition: width .25s; }
+.ses-checks { display: flex; flex-direction: column; gap: 4px; padding-left: 4px; }
+.ses-dev .set-f { margin-bottom: 10px; }
+.ses-dev .set-f input[type=checkbox] { width: auto; flex: none; }
+.ses-dev .set-f label.inline { font-size: 12.5px; align-items: flex-start; }
+.ses-dev select { width: 100%; }
 .chat-out { white-space: pre-wrap; background: var(--panel-2); border-radius: 10px; padding: 12px; margin-top: 10px; min-height: 60px; }
 
 dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 22px; width: min(440px, 92vw); }

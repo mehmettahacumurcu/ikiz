@@ -571,35 +571,246 @@ async function connectDeskflow(ready, again) {
 }
 
 /* ---------- audio ---------- */
+// Görüşme köprüsü: the PC you sit at plays the far PC's sound, and its microphone becomes a
+// microphone on the far PC. Each direction is a stream started on the sending PC.
+const SES = { me: null, far: null };
+try { Object.assign(SES, JSON.parse(localStorage.getItem("ikiz-ses") || "{}")); } catch { /* storage blocked */ }
+const sesSave = () => { try { localStorage.setItem("ikiz-ses", JSON.stringify({ me: SES.me, far: SES.far })); } catch { /* storage blocked */ } };
+const sesOnline = () => S.machines.filter((m) => S.audio[m.name]);
+const sesNew = (m) => "mic_sending" in (S.audio[m.name] || {}); // older agents: loopback only, no device lists
+
 function renderSes() {
-  const pairs = S.machines.flatMap((a) => other(a).map((b) => [a, b]));
-  $("#view").innerHTML = `
-    <div class="card"><h2>Hangi PC'nin sesi nerede çalsın?</h2>
-      <p class="muted" style="margin-top:0">Kaynak PC'de çalan her şey (oyun, video, Discord) yakalanır ve hedef PC'nin hoparlöründen/kulaklığından çalınır. Gecikme ~50–100 ms.</p>
-      ${pairs.map(([a, b]) => {
-        const sa = S.audio[a.name];
-        const live = sa?.sending?.to === b.name;
-        return `<div class="direction ${live ? "live" : ""}">
-          ${badge(a)} <span class="muted">${esc(sa?.devices?.output || "")}</span>
-          <span class="arrow">→</span> ${badge(b)} <span class="muted">${esc(S.audio[b.name]?.devices?.output || "")}</span>
-          <span class="spacer"></span>
-          ${live ? `<span class="state idle">canlı · ${fmtDur(Date.now() / 1000 - sa.sending.since)}</span><button class="danger" data-stop="${esc(a.name)}">Durdur</button>`
-            : `<button class="primary ${a.cls}" data-from="${esc(a.name)}" data-to="${esc(b.name)}" ${sa?.available === false ? "disabled" : ""}>Başlat</button>`}
-        </div>`;
-      }).join("")}
-      ${S.machines.map((m) => S.audio[m.name]?.error ? `<div style="color:var(--err)">${badge(m)} ${esc(S.audio[m.name].error)}</div>` : "").join("")}
-    </div>`;
-  $$("[data-from]").forEach((b) => (b.onclick = async () => {
-    const a = S.machines.find((x) => x.name === b.dataset.from);
-    b.disabled = true;
-    try { await post(a, "/api/audio/send", { peer: b.dataset.to }); } catch (e) { toast("Ses", e.message, "error", a); }
-    pollView();
-  }));
-  $$("[data-stop]").forEach((b) => (b.onclick = async () => {
-    const a = S.machines.find((x) => x.name === b.dataset.stop);
-    await post(a, "/api/audio/stop").catch((e) => toast("Ses", e.message, "error", a));
-    pollView();
-  }));
+  if (!$("#view .ses")) mountSes();
+  updateSes();
+}
+
+function mountSes() {
+  $("#view").innerHTML = `<div class="ses">
+    <div class="card"><h2>Görüşme köprüsü</h2>
+      <p class="muted" style="margin-top:0">Uzaktaki PC'de çalan her şey başında oturduğun PC'nin kulaklığına gelir; buradaki mikrofonun da uzaktaki PC'de
+        sanal bir mikrofon olur (Discord, Teams, tarayıcı onu normal mikrofon gibi seçer).</p>
+      <div class="row" style="margin-bottom:12px">
+        <label class="inline">Başında oturduğum PC <select id="ses-me"></select></label>
+        <label class="inline">Uzaktaki PC <select id="ses-far"></select></label>
+        <span class="spacer"></span><button class="primary" id="ses-bridge">Köprüyü aç</button>
+      </div>
+      <div id="ses-lines"></div>
+      <div class="row" style="margin:4px 0 8px">
+        <label class="inline">Giden mikrofon seviyesi <input type="range" id="ses-gain" min="20" max="800" step="10" style="width:220px"></label>
+        <span id="ses-gain-val" class="muted"></span><span class="faint">göstergeyi izleyerek ayarla; kırmızıya vuruyorsa fazla</span>
+      </div>
+      <div id="ses-hint"></div>
+      <div id="ses-errors"></div>
+    </div>
+    <h3>Cihazlar</h3>
+    <div class="grid2" id="ses-devs"></div>
+  </div>`;
+  $("#ses-me").onchange = () => { SES.me = $("#ses-me").value; if (SES.far === SES.me) SES.far = null; sesSave(); updateSes(); };
+  $("#ses-far").onchange = () => { SES.far = $("#ses-far").value; sesSave(); updateSes(); };
+  $("#ses-bridge").onclick = sesBridge;
+  $("#ses-gain").oninput = () => ($("#ses-gain-val").textContent = `%${$("#ses-gain").value}`);
+  $("#ses-gain").onchange = async () => {
+    const [me] = sesPick();
+    if (!me) return;
+    try { S.audio[me.name].devices = await post(me, "/api/audio/settings", { mic_gain: +$("#ses-gain").value }); }
+    catch (e) { toast("Mikrofon seviyesi", e.message, "error", me); }
+  };
+  // levels change faster than the 3 s view poll: refresh the two bridge PCs every second while this view is open
+  const loop = (SES.loop = (SES.loop || 0) + 1);
+  const tick = async () => {
+    if (loop !== SES.loop || !$("#view .ses")) return;
+    await Promise.all(sesPick().filter(Boolean).map(async (m) => {
+      try { S.audio[m.name] = await api(m, "/api/audio", { timeout: 2500 }); } catch { /* the 3 s poll reports it */ }
+    }));
+    updateSes();
+    setTimeout(tick, 1000);
+  };
+  setTimeout(tick, 1000);
+}
+
+function sesPick() {
+  const on = sesOnline();
+  const me = mach(SES.me) && on.includes(mach(SES.me)) ? mach(SES.me) : on.find((m) => m.self) || on[0];
+  const far = mach(SES.far) && mach(SES.far) !== me && on.includes(mach(SES.far)) ? mach(SES.far) : on.find((m) => m !== me);
+  return [me, far];
+}
+
+const sesSelect = (sel, names, value) => {
+  const sig = JSON.stringify(names);
+  if (sel.dataset.sig !== sig) {
+    sel.innerHTML = names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    sel.dataset.sig = sig;
+  }
+  if (document.activeElement !== sel) sel.value = value;
+};
+
+// one direction: sender state on the source PC, receiver state on the target PC
+function sesLine(kind, src, dst) {
+  const a = S.audio[src.name] || {}, b = S.audio[dst.name] || {};
+  const st = kind === "mic" ? a.mic_sending : a.sending, rt = kind === "mic" ? b.mic_receiving : b.receiving;
+  const mine = st && st.to === dst.name;
+  const flowing = mine && st.connected !== false && rt && rt.from === src.name;
+  const what = kind === "mic" ? `${badge(src)} mikrofonu <span class="arrow">→</span> ${badge(dst)} sanal mikrofon`
+    : `${badge(src)} sesi <span class="arrow">→</span> ${badge(dst)} kulaklık/hoparlör`;
+  let status;
+  if (!mine) status = st ? `<span class="state other">${esc(st.to)}'e gidiyor</span>` : `<span class="state other">kapalı</span>`;
+  else if (!flowing) status = `<span class="state busy">bağlanıyor…</span>`;
+  else status = `<span class="state idle">akıyor · ${fmtDur(Date.now() / 1000 - (st.since_connect || st.since))}</span>`;
+  const level = flowing ? Math.round(100 * Math.max(rt.level || 0, kind === "mic" ? st.level || 0 : 0)) : 0;
+  const details = [];
+  if (mine && st.devices?.length) details.push(`${kind === "mic" ? "mikrofon" : "yakalanan"}: ${st.devices.join(", ")}`);
+  if (flowing) {
+    details.push(`çalınan: ${rt.device}`);
+    if (rt.latency_ms != null) details.push(`gecikme ~${rt.latency_ms} ms (tampon ${rt.buffer_ms} ms)`);
+    if (rt.underruns) details.push(`${rt.underruns} kesinti`);
+  }
+  if (mine && !flowing && st.error) details.push(`<span style="color:var(--err)">${esc(st.error)}</span>`);
+  const can = kind === "mic" ? sesNew(src) : S.audio[src.name]?.available !== false;
+  return `<div class="direction ses-dir ${flowing ? "live" : ""}">
+    <div class="ses-main">
+      <div class="row">${what}<span class="spacer"></span>${status}
+        ${mine ? `<button class="sm danger" data-ses-stop="${kind}">Durdur</button>`
+          : `<button class="sm" data-ses-start="${kind}" ${can ? "" : "disabled title=\"Bu PC'deki ikiz sürümünde yok, güncelle\""}>Başlat</button>`}</div>
+      ${flowing ? `<div class="ses-meter" title="ses seviyesi">${bar(level, 80, 97)}</div>` : ""}
+      <div class="faint ses-det">${details.map((d) => (d.startsWith("<") ? d : esc(d))).join(" · ")}</div>
+    </div></div>`;
+}
+
+function updateSes() {
+  if (!$("#view .ses")) return;
+  const on = sesOnline();
+  const [me, far] = sesPick();
+  sesSelect($("#ses-me"), on.map((m) => m.name), me?.name);
+  sesSelect($("#ses-far"), on.filter((m) => m !== me).map((m) => m.name), far?.name);
+  if (!me || !far) {
+    $("#ses-lines").innerHTML = `<div class="empty">Köprü için iki açık PC gerekli.</div>`;
+    $("#ses-bridge").disabled = true;
+  } else {
+    const a = S.audio[far.name], b = S.audio[me.name];
+    const anyOn = a?.sending?.to === me.name || b?.mic_sending?.to === far.name;
+    $("#ses-bridge").disabled = false;
+    $("#ses-bridge").textContent = anyOn ? "Köprüyü kapat" : "Köprüyü aç";
+    $("#ses-bridge").className = anyOn ? "danger" : "primary";
+    $("#ses-lines").innerHTML = sesLine("loopback", far, me) + sesLine("mic", me, far);
+    const gain = S.audio[me.name]?.devices?.settings?.mic_gain;
+    $("#ses-gain").disabled = gain == null;
+    if (gain != null && document.activeElement !== $("#ses-gain")) {
+      $("#ses-gain").value = gain;
+      $("#ses-gain-val").textContent = `%${gain}`;
+    }
+    const fd = a?.devices || {};
+    $("#ses-hint").innerHTML = !sesNew(far) ? `<div class="inline-err">${badge(far)} eski ikiz sürümünde: mikrofon köprüsü için onu güncelle.</div>`
+      : fd.sink ? `<p class="muted">${badge(far)} üzerindeki uygulamalarda mikrofon olarak <b>${esc(fd.sink_app_name || fd.sink)}</b> seç${fd.sink_app_name ? "" : " (bu çıkışa çalınan ses)"}.</p>`
+      : `<div class="inline-err">${badge(far)} üzerinde sanal mikrofon kablosu yok. Aşağıdan ${esc(far.name)} için VB-CABLE'ı kur ya da bir çıkış seç.</div>`;
+    $$("[data-ses-start]", $("#ses-lines")).forEach((btn) => (btn.onclick = () => sesStart(btn.dataset.sesStart, btn)));
+    $$("[data-ses-stop]", $("#ses-lines")).forEach((btn) => (btn.onclick = () => sesStop(btn.dataset.sesStop, btn)));
+  }
+  $("#ses-errors").innerHTML = on.map((m) => S.audio[m.name]?.error ? `<div class="faint">${badge(m)} ${esc(S.audio[m.name].error)}</div>` : "").join("");
+  sesDevices(on);
+}
+
+async function sesStart(kind, btn) {
+  const [me, far] = sesPick();
+  const [src, dst] = kind === "mic" ? [me, far] : [far, me];
+  if (btn) btn.disabled = true;
+  // loopback goes through the original endpoint so older agents can still send
+  try { await post(src, kind === "mic" ? "/api/audio/mic/start" : "/api/audio/send", { peer: dst.name }); }
+  catch (e) { toast(kind === "mic" ? "Mikrofon" : "Ses", e.message, "error", src); }
+}
+
+async function sesStop(kind, btn) {
+  const [me, far] = sesPick();
+  const src = kind === "mic" ? me : far;
+  if (btn) btn.disabled = true;
+  await post(src, kind === "mic" ? "/api/audio/mic/stop" : "/api/audio/stop").catch((e) => toast("Ses", e.message, "error", src));
+}
+
+async function sesBridge() {
+  const [me, far] = sesPick();
+  const b = $("#ses-bridge");
+  b.disabled = true;
+  if (b.textContent === "Köprüyü kapat") {
+    await Promise.all([
+      S.audio[far.name]?.sending?.to === me.name && sesStop("loopback"),
+      S.audio[me.name]?.mic_sending?.to === far.name && sesStop("mic"),
+    ]);
+  } else {
+    await Promise.all([sesStart("loopback"), sesNew(me) && sesStart("mic")]);
+  }
+  pollView();
+}
+
+// per-PC device choices; the selects are rebuilt only when the device list changes
+function sesDevices(on) {
+  const box = $("#ses-devs");
+  on.forEach((m) => {
+    let c = $(`.ses-dev[data-pc="${CSS.escape(m.name)}"]`, box);
+    if (!c) {
+      c = document.createElement("div");
+      c.className = `card ${m.cls} ses-dev`;
+      c.dataset.pc = m.name;
+      c.innerHTML = `<div class="pc-head"><span class="tag">${esc(m.name)}</span><span class="sub sd-sub"></span></div><div class="sd-body"></div>`;
+      box.append(c);
+    }
+    const d = S.audio[m.name].devices || {};
+    if (!sesNew(m) || !d.outputs) {
+      $(".sd-body", c).innerHTML = `<div class="faint">${sesNew(m) ? "Ses motoru başlıyor…"
+        : `Bu PC'deki ikiz sürümü cihaz seçimini bilmiyor. Hoparlör: ${esc(d.output || "–")}`}</div>`;
+      return;
+    }
+    if (!$(".sd-sources", c)) {
+      $(".sd-body", c).innerHTML = `
+        <div class="set-f"><span class="faint">Gönderilen ses: yakalanan çıkışlar</span>
+          <label class="inline"><input type="checkbox" class="sd-auto"> otomatik (varsayılan hoparlör; Sonar varsa tüm kanalları)</label>
+          <div class="sd-sources ses-checks"></div></div>
+        <div class="set-f"><span class="faint">Gelen ses şuradan çalsın</span><select class="sd-play"></select></div>
+        <div class="set-f"><span class="faint">Gönderilen mikrofon</span><select class="sd-mic"></select></div>
+        <div class="set-f"><span class="faint">Gelen mikrofon şuraya çalınsın (sanal kablo)</span><select class="sd-sink"></select></div>
+        <div class="row"><label class="inline">Tampon <input type="number" class="sd-buf" min="10" max="130" step="10" style="width:70px"> ms</label>
+          <span class="faint">düşük = az gecikme, çok düşük = cızırtı</span></div>
+        <div class="row sd-cable"></div>`;
+      const save = async (patch) => {
+        try { S.audio[m.name].devices = await post(m, "/api/audio/settings", patch); toast("Ses ayarı kaydedildi", "", "success", m); }
+        catch (e) { toast("Ses ayarı", e.message, "error", m); }
+        updateSes();
+      };
+      $(".sd-auto", c).onchange = (e) => save({ sources: e.target.checked ? [] : S.audio[m.name].devices.sources });
+      $(".sd-play", c).onchange = (e) => save({ play_device: e.target.value });
+      $(".sd-mic", c).onchange = (e) => save({ mic_device: e.target.value });
+      $(".sd-sink", c).onchange = (e) => save({ mic_sink: e.target.value });
+      $(".sd-buf", c).onchange = (e) => save({ buffer_ms: +e.target.value });
+      $(".sd-sources", c).onchange = () => save({ sources: $$(".sd-sources input:checked", c).map((x) => x.value) });
+    }
+    const set = d.settings || {};
+    const auto = !(set.sources || []).length;
+    $(".sd-auto", c).checked = auto;
+    const sig = JSON.stringify([d.outputs, d.sources, auto, d.sink]);
+    const srcBox = $(".sd-sources", c);
+    if (srcBox.dataset.sig !== sig && !srcBox.contains(document.activeElement)) {
+      srcBox.dataset.sig = sig;
+      srcBox.innerHTML = d.outputs.map((n) => `<label class="inline"><input type="checkbox" value="${esc(n)}" ${d.sources.includes(n) ? "checked" : ""}
+        ${auto || n === d.sink ? "disabled" : ""}> ${esc(n)}${n === d.sink ? " <span class=\"faint\">(sanal mikrofon, yakalanmaz)</span>" : ""}</label>`).join("");
+    }
+    sesSelect($(".sd-play", c), ["", ...d.outputs], set.play_device || "");
+    $(".sd-play option", c).textContent = `Varsayılan (${d.default_output || "yok"})`;
+    sesSelect($(".sd-mic", c), ["", ...d.inputs], set.mic_device || "");
+    $(".sd-mic option", c).textContent = `Varsayılan (${d.default_input || "yok"})`;
+    sesSelect($(".sd-sink", c), ["", ...d.outputs], set.mic_sink || "");
+    $(".sd-sink option", c).textContent = `Otomatik (${d.sink || "sanal kablo bulunamadı"})`;
+    if (document.activeElement !== $(".sd-buf", c)) $(".sd-buf", c).value = set.buffer_ms || 40;
+    $(".sd-sub", c).textContent = d.sink ? `sanal mikrofon: ${d.sink_app_name || d.sink}` : "sanal mikrofon yok";
+    const cab = S.audio[m.name].cable || {};
+    $(".sd-cable", c).innerHTML = d.vbcable ? `<span class="faint">VB-CABLE kurulu</span>`
+      : `<button class="sm sd-inst" ${cab.state === "running" ? "disabled" : ""}>VB-CABLE'ı indir ve kur</button>
+         <span class="faint">${esc(cab.detail || "vb-audio.com, ~1,3 MB, ücretsiz (bağış yazılımı); kurulumda bu PC'de Windows izin penceresi çıkar")}</span>`;
+    const ib = $(".sd-inst", c);
+    if (ib) ib.onclick = async () => {
+      if (!confirm(`${m.name} üzerine VB-CABLE sanal ses kablosu sürücüsü indirilip kurulsun mu?\n\nKaynak: vb-audio.com (VBCABLE_Driver_Pack46.zip, ~1,3 MB)\n${m.name} ekranında Windows yönetici izni isteyecek; gerekirse PC yeniden başlatılmalı.`)) return;
+      try { S.audio[m.name].cable = await post(m, "/api/audio/cable/install"); } catch (e) { toast("VB-CABLE", e.message, "error", m); }
+      updateSes();
+    };
+  });
+  $$(".ses-dev", box).forEach((c) => { if (!on.some((m) => m.name === c.dataset.pc)) c.remove(); });
 }
 
 /* ---------- llm ---------- */
