@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import llm, toolbox
+from . import llm, toolbox, winfront
 from .config import CFG, CONFIG_PATH
 from .system import NO_WINDOW
 
@@ -206,10 +206,15 @@ def launch(hid, model_pc, port, model_id, ctx=None, session=None):
     full_env = {**os.environ, **_env(hid), **env}
     for k in ("IKIZ_CONFIG", "IKIZ_LOG_DIR", "IKIZ_LLM_CHATS"):  # a test agent's paths must not leak into the app
         full_env.pop(k, None)
+    before = winfront.top_windows()
     proc = subprocess.Popen(exe + args, cwd=work_dir(), env=full_env, creationflags=NEW_CONSOLE)
     CFG["llm"]["harness"] = hid
     _forget_sessions()
-    return {"ok": True, "pid": proc.pid, "harness": h["name"], "pc": CFG["name"], "model": m["name"], "endpoint": base}
+    # the agent runs in the background, so Windows may leave the new window behind the browser: find it (with
+    # Windows Terminal as the default terminal it is WT's window, not our child's) and bring it forward
+    win = winfront.front_after_launch(before)
+    return {"ok": True, "pid": proc.pid, "harness": h["name"], "pc": CFG["name"], "model": m["name"], "endpoint": base,
+            "window": win["title"], "front": win["front"], "front_how": win["how"]}
 
 
 # ---- sessions --------------------------------------------------------------

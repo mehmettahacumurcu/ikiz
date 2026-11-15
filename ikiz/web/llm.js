@@ -471,8 +471,15 @@ async function llmOpenHarness(modelId, modelPc, session) {
   if (!sv?.running) throw new Error(`${modelPc}'de çalışan model yok`);
   try {
     const r = await post(hm, "/api/llm/harness/launch", { harness: pref.harness, pc: modelPc, port: sv.port, model_id: modelId, ctx: sv.ctx, session });
-    toast(`${r.harness} açıldı`, `${pref.pc} PC'sinde yeni pencere · ${r.model}`, "success", hm);
+    llmHarnessToast(r, r.model);
   } catch (e) { toast("Sohbet uygulaması açılamadı", e.message, "error", hm); }
+}
+
+// A harness opened by a background agent may stay behind other windows: say on which PC and under which title.
+function llmHarnessToast(r, detail) {
+  const win = r.window ? `'${r.window}' penceresi` : "yeni pencere";
+  if (r.front) return toast(`${r.harness} açıldı`, `${r.pc} PC'sinde ${win} öne getirildi · ${detail}`, "success", mach(r.pc));
+  toast(`${r.harness} açıldı — görev çubuğuna bak`, `${r.pc} PC'sinde ${win} açıldı ama öne gelemedi; görev çubuğunda yanıp sönüyor · ${detail}`, "warn", mach(r.pc));
 }
 
 /* ---------- Sohbet ---------- */
@@ -637,7 +644,7 @@ function llmRenderList() {
       if (!t?.healthy) return toast("Oturum", "Bu oturumu sürdürmek için önce bir model başlat", "warn");
       try {
         const r = await post(mach(s.pc), "/api/llm/harness/launch", { harness: s.harness, pc: t.pc, port: t.port, model_id: t.model_id, ctx: t.ctx, session: s.id });
-        toast(`${r.harness} açıldı`, `${s.pc} PC'sinde · ${r.model} · oturum: ${s.title}`, "success", mach(s.pc));
+        llmHarnessToast(r, `${r.model} · oturum: ${s.title}`);
       } catch (err) { toast("Oturum açılamadı", err.message, "error"); }
     };
   });

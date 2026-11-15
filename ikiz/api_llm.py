@@ -292,7 +292,11 @@ async def harness_launch(body: dict):
     from . import harness
     r = await asyncio.to_thread(harness.launch, body["harness"], body.get("pc"), body.get("port"), body["model_id"],
                                 body.get("ctx"), body.get("session"))
-    bus.emit("llm", f"{r['harness']} açıldı", f"{r['model']} · {r['endpoint']}")
+    where = f"{r['pc']} PC'sinde" + (f" '{r['window']}' penceresi" if r.get("window") else " yeni pencere")
+    if r.get("front"):
+        bus.emit("llm", f"{r['harness']} açıldı", f"{where} · {r['model']}")
+    else:
+        bus.emit("llm", f"{r['harness']} açıldı — görev çubuğuna bak", f"{where} öne gelemedi · {r['model']}", "warn")
     return r
 
 
