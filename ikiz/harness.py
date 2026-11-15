@@ -236,7 +236,7 @@ def _goose(m, base, ctx, session):
     if "ikiz-claude" not in have:
         args += ["--with-extension", f'ikiz-claude:{ext} "{_python()}" "{MCP_LOCAL}"']
     if session:
-        args += ["--resume", "--session-id", session]
+        args += ["--resume", "--history", "--session-id", session]  # --history: show the earlier messages too
     return args, {"OPENAI_HOST": base, "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": llm.api_key(),
                   "GOOSE_PROVIDER": "openai", "GOOSE_MODEL": m["id"], "GOOSE_CONTEXT_LIMIT": str(ctx)}
 
