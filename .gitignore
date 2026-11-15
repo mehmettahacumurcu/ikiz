@@ -10,3 +10,4 @@ config.json.tmp
 queue.json
 queue.json.tmp
 llm-chats/
+friday-data/

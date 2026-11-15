@@ -14,6 +14,7 @@ Her PC'de bir ajan çalışır (`python -m ikiz`, port 7777). Panel herhangi bir
 | Klavye / Mouse | Deskflow durumu, başlat/durdur |
 | Ses | Bir PC'de çalan sesi (WASAPI loopback) başka bir PC'nin hoparlöründen çal |
 | LLM | llama.cpp kur, `rpc-server` ile GPU'yu paylaş, `llama-server` ile modeli birden çok GPU'ya bölerek çalıştır, hızlı test |
+| Friday | Sesli asistan: "Friday" de, komutun yerel modele gitsin, ikiz araçlarıyla iş yapsın, istersen sesli cevap versin (STT/TTS hangi PC'de çalışacak seçilir). Ayrıntı: [docs/friday.md](docs/friday.md) |
 | Bildirimler | Claude işi bitince, GPU ısınınca, disk dolunca, PC bağlantısı kopunca |
 
 ## Projeler

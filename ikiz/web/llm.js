@@ -176,8 +176,8 @@ function llmRenderSetup() {
     const l = S.llm[m.name];
     if (!l || !S.online[m.name]) return offlineCard(m);
     const e = l.engine, sv = l.server, rpc = l.rpc, tools = l.tools || {};
-    const busy = Object.values(tools).some((t) => t.job?.state === "running");
-    const missing = Object.values(tools).filter((t) => !t.ok).length;
+    const busy = TOOL_ORDER.some((id) => tools[id]?.job?.state === "running");
+    const missing = TOOL_ORDER.filter((id) => tools[id] && !tools[id].ok).length;
     return `<div class="card ${m.cls} llm-pc" data-pc="${esc(m.name)}">
       <div class="pc-head"><span class="tag">${esc(m.name)}</span>
         <span class="sub">${e.installed ? `llama.cpp ${esc(e.version || "?")}` : "llama.cpp kurulu değil"}</span></div>

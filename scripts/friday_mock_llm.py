@@ -1,0 +1,90 @@
+"""A stand-in for llama-server in Friday's tests: OpenAI-style streaming chat with scripted tool calls.
+
+    python scripts/friday_mock_llm.py <port> <log.jsonl>
+
+No model, no GPU. Every request body is appended to the log, so a test can check exactly what text reached the
+"model" (no wake word, no filler). Rules, on the last user message (lower case):
+  "durum" / "açık" / "status" / "online"  -> calls pc_list
+  "oluştur" / "create"                      -> calls run_command New-Item <folder named in the message after "klasör:">
+  "sil" / "delete"                          -> calls run_command Remove-Item ...
+  anything else                             -> plain answer "Anladım: <text>"
+After a tool result it answers with a short summary of that result.
+"""
+import json
+import re
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT, LOG = int(sys.argv[1]), sys.argv[2]
+
+
+def plan(body):
+    msgs = body.get("messages") or []
+    last = msgs[-1] if msgs else {}
+    user = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
+    content = str(user.get("content") or "")
+    english = not re.search(r"[çğıöşüÇĞİÖŞÜ]", content) and bool(
+        re.search(r"\b(is|the|what|are|open|please|online)\b", content, re.I))
+    if last.get("role") == "tool":
+        return {"text": ("Done. Result: " if english else "Tamam, yaptım. Sonuç: ") + str(last.get("content"))[:120]}
+    t = str(user.get("content") or "").replace("İ", "i").replace("I", "ı").lower()
+    m = re.search(r"klasör:\s*(\S+)", str(user.get("content") or ""), re.I)
+    folder = m.group(1) if m else "C:\\friday-test-yok"
+    if re.search(r"oluştur|create", t):
+        return {"call": ("run_command", {"pc": "", "command": f"New-Item -ItemType Directory -Force -Path '{folder}'"})}
+    if re.search(r"\bsil|delete", t):
+        return {"call": ("run_command", {"pc": "", "command": f"Remove-Item -Recurse -Force -Path '{folder}'"})}
+    if re.search(r"işlemci|islemci|\bcpu\b", t):
+        return {"call": ("pc_status", {"pc": ""})}
+    if re.search(r"durum|açık|acik|status|online|\bon\b", t):
+        return {"call": ("pc_list", {})}
+    return {"text": "Anladım: " + str(user.get("content"))}
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _json(self, obj, code=200):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path.endswith("/health"):
+            return self._json({"status": "ok"})
+        if self.path.endswith("/v1/models"):
+            return self._json({"data": [{"id": "mock-friday"}]})
+        self._json({"error": "yok"}, 404)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": time.time(), "messages": body.get("messages"),
+                                "tools": [t["function"]["name"] for t in body.get("tools") or []]}, ensure_ascii=False) + "\n")
+        p = plan(body)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def ev(delta, finish=None):
+            chunk = {"id": "mock1", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            self.wfile.write(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode())
+            self.wfile.flush()
+        if "call" in p:
+            name, args = p["call"]
+            ev({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}]},
+               "tool_calls")
+        else:
+            for w in re.findall(r"\S+\s*", p["text"]):
+                ev({"content": w})
+            ev({}, "stop")
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

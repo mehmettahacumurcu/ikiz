@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, api_claude, api_setup, api_tools, audio, claude, deskflow, discovery, files, llm, runs
-from . import api_kariyer, api_llm, llm_proxy
+from . import api_friday, api_kariyer, api_llm, llm_proxy
 from . import restart as restarter
 from .api_audio import router as audio_router
 from .config import CFG, peer_by_name
@@ -45,6 +45,8 @@ async def lifespan(_app):
     bus.emit("system", f"{CFG['name']} ajanı başladı", f"{lan_ip()}:{CFG['port']}")
     async with mcp.session_manager.run():
         yield
+    from .friday import friday
+    friday.worker.stop()  # the speech process (and with it the microphone) never outlives the agent
 
 
 app = FastAPI(title="ikiz", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -56,6 +58,7 @@ app.include_router(api_setup.router)
 app.include_router(audio_router)
 app.include_router(api_llm.router)
 app.include_router(api_kariyer.router)
+app.include_router(api_friday.router)
 app.include_router(llm_proxy.router)  # /llm/<client>/v1/...: checks the llama-server key itself
 
 

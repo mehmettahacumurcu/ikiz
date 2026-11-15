@@ -121,6 +121,7 @@ async function boot() {
   every(3000, pollView);
   every(5000, pollProjects);
   every(10000, refreshPeers);
+  every(5000, frBadge);
 }
 
 // a peer whose address isn't known yet must never fall back to this page's own origin
@@ -219,7 +220,7 @@ const VIEWS = {
   genel: ["Genel bakış", renderGenel], projeler: ["Projeler", mountProjeler], claude: ["Claude oturumları", renderClaude],
   dosyalar: ["Dosyalar", mountFiles], terminal: ["Terminal", mountTerminal],
   klavye: ["Klavye / Mouse (Deskflow)", renderKlavye], ses: ["Ses paylaşımı", renderSes],
-  llm: ["LLM", mountLlm], kariyer: ["Kariyer", mountKariyer], bildirimler: ["Bildirimler", renderEvents], kurulum: ["Kurulum", mountSetup],
+  llm: ["LLM", mountLlm], kariyer: ["Kariyer", mountKariyer], friday: ["Friday (sesli asistan)", mountFriday], bildirimler: ["Bildirimler", renderEvents], kurulum: ["Kurulum", mountSetup],
 };
 // views kept in the code but switched off for now (their menu link is hidden in index.html too)
 const HIDDEN_VIEWS = new Set(["projeler"]);

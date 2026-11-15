@@ -60,6 +60,12 @@
     "hermes": {
       "name": "Hermes Agent", "kind": "harness", "version": "0.19.0+mcp", "needs": ["uv"],
       "check": "venv\\Scripts\\hermes.exe", "requirements": "hermes-requirements.txt", "python": "3.12", "lan": false
+    },
+    "friday": {
+      "name": "Friday ses bileşenleri", "kind": "speech", "version": "1.0 (faster-whisper 1.2.1, piper 1.8.0)",
+      "needs": ["uv"], "check": "venv\\Scripts\\python.exe", "requirements": "friday-requirements.txt",
+      "python": "3.12", "lan": false,
+      "note": "Konuşma tanıma (faster-whisper), ses sentezi (Piper), VAD (onnxruntime), mikrofon (pyaudiowpatch). Modeller tools/friday-models altında."
     }
   }
 }
