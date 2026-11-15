@@ -25,6 +25,7 @@ from .config import CFG, ROOT, peer_by_name
 
 CHAT_DIR = Path(os.environ.get("IKIZ_LLM_CHATS") or ROOT / "llm-chats")
 _lock = threading.Lock()
+_conv_locks = {}  # conversation id -> lock: every change re-reads the file under it (no lost updates)
 
 # thinking level -> token budget for the reasoning block (None = unlimited)
 BUDGETS = {"low": 1024, "medium": 4096, "high": None}
@@ -50,6 +51,34 @@ def get(cid):
     if not p.exists():
         raise FileNotFoundError("Sohbet bulunamadı")
     return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _conv_lock(cid):
+    with _lock:
+        return _conv_locks.setdefault(cid, threading.Lock())
+
+
+def _mutate(cid, fn):
+    """Applies fn(conv) to the conversation as it is on disk now and saves it, all under that conversation's lock:
+    a stream that runs for minutes never overwrites a rename or another message saved meanwhile."""
+    with _conv_lock(cid):
+        conv = get(cid)
+        fn(conv)
+        conv["updated"] = time.time()
+        _write(conv)
+        return conv
+
+
+def _append(cid, msg):
+    """Saves one finished message (skipped when it has nothing worth keeping)."""
+    if msg.get("reasoning") == "":
+        msg.pop("reasoning")
+    if not (msg.get("content") or msg.get("error") or msg.get("reasoning") or msg.get("consults")):
+        return None
+    try:
+        return _mutate(cid, lambda c: c["messages"].append(msg))
+    except FileNotFoundError:  # deleted while the answer was streaming
+        return None
 
 
 def summary(c):
@@ -79,14 +108,12 @@ def create(title="", settings=None):
 
 
 def update(cid, title=None, settings=None):
-    c = get(cid)
-    if title is not None:
-        c["title"] = str(title)[:120] or c["title"]
-    if settings is not None:
-        c["settings"] = {**c.get("settings", {}), **settings}
-    c["updated"] = time.time()
-    _write(c)
-    return summary(c)
+    def fn(c):
+        if title is not None:
+            c["title"] = str(title)[:120] or c["title"]
+        if settings is not None:
+            c["settings"] = {**c.get("settings", {}), **settings}
+    return summary(_mutate(cid, fn))
 
 
 def delete(cid):
@@ -96,14 +123,12 @@ def delete(cid):
 
 def truncate(cid, msg_id):
     """Drops msg_id and everything after it (edit / regenerate)."""
-    c = get(cid)
-    idx = next((i for i, m in enumerate(c["messages"]) if m["id"] == msg_id), None)
-    if idx is None:
-        raise LookupError("Mesaj bulunamadı")
-    c["messages"] = c["messages"][:idx]
-    c["updated"] = time.time()
-    _write(c)
-    return c
+    def fn(c):
+        idx = next((i for i, m in enumerate(c["messages"]) if m["id"] == msg_id), None)
+        if idx is None:
+            raise LookupError("Mesaj bulunamadı")
+        c["messages"] = c["messages"][:idx]
+    return _mutate(cid, fn)
 
 
 # ---- calling a model ------------------------------------------------------
@@ -120,7 +145,7 @@ def _thinking_params(model, level, budget):
     """-> (request fields, reasoning token budget or None, text appended to the last user message)"""
     th = (model or {}).get("thinking") or {"type": "auto"}
     kind = th.get("type", "auto")
-    if level in (None, "", "default") or kind in ("none",):
+    if level in (None, "", "default") or kind in ("none", "system"):  # "system" is handled in complete()
         return {}, None, ""
     if budget is None and level in BUDGETS:
         budget = BUDGETS[level]
@@ -128,7 +153,9 @@ def _thinking_params(model, level, budget):
         if level == "off":
             return {"chat_template_kwargs": {th.get("kwarg", "enable_thinking"): False}}, None, ""
         return {"chat_template_kwargs": {th.get("kwarg", "enable_thinking"): True}}, budget, ""
-    if kind == "effort":  # reasoning_effort in the template: gpt-oss low/medium/high, Qwen3.8 none/low/medium/xhigh
+    if kind == "effort":  # reasoning_effort in the template: gpt-oss low/medium/high, Qwen3.8 low/medium/xhigh
+        if level == "off" and th.get("off"):  # Qwen3.8: no "none" effort, thinking is switched off separately
+            return {"chat_template_kwargs": dict(th["off"])}, None, ""
         eff = (th.get("map") or {"off": "low"}).get(level, level)
         return {"chat_template_kwargs": {th.get("kwarg", "reasoning_effort"): eff}, "reasoning_effort": eff}, None, ""
     if kind == "soft":  # /think and /no_think switches in the prompt
@@ -146,6 +173,14 @@ async def complete(messages, pc=None, port=None, model=None, settings=None, tool
     msgs = [dict(m) for m in messages]
     if suffix and msgs and msgs[-1]["role"] == "user":
         msgs[-1]["content"] += suffix
+    th = (model or {}).get("thinking") or {}
+    lvl = settings.get("thinking") or th.get("default")
+    if th.get("type") == "system" and lvl and lvl != "off":  # e.g. Muse Glimmer: "Reasoning strength: high"
+        line = th.get("template", "{level}").format(level=(th.get("map") or {}).get(lvl, lvl))
+        if msgs and msgs[0]["role"] == "system":
+            msgs[0]["content"] += "\n\n" + line
+        else:
+            msgs.insert(0, {"role": "system", "content": line})
     body = {"messages": msgs, "stream": True, "stream_options": {"include_usage": True}, **extra}
     if tools:
         body["tools"] = tools
@@ -167,7 +202,7 @@ async def complete(messages, pc=None, port=None, model=None, settings=None, tool
     calls = {}  # tool call index -> {"id", "name", "arguments"}
     async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=900)) as c:
         try:
-            async with c.stream("POST", f"{url}/v1/chat/completions", json=body) as r:
+            async with c.stream("POST", f"{url}/v1/chat/completions", json=body, headers=_auth()) as r:
                 if r.status_code != 200:
                     text = (await r.aread()).decode("utf-8", "replace")
                     try:
@@ -226,10 +261,15 @@ async def complete(messages, pc=None, port=None, model=None, settings=None, tool
     }}
 
 
+def _auth():
+    return {"Authorization": f"Bearer {llm.api_key()}"}
+
+
 async def _end_reasoning(url, cid):
     try:
         async with httpx.AsyncClient(timeout=5) as c:
-            await c.post(f"{url}/v1/chat/completions/control", json={"id": cid, "action": "reasoning_end"})
+            await c.post(f"{url}/v1/chat/completions/control", json={"id": cid, "action": "reasoning_end"},
+                         headers=_auth())
     except httpx.HTTPError:
         pass
 
@@ -278,7 +318,8 @@ CONSULT_TOOL = [{
                        "required": ["question"]},
     },
 }]
-MAX_CONSULTS = 2
+MAX_CONSULTS = 2  # rounds in which the model may call ask_claude
+MAX_CLAUDE_CALLS = 3  # Claude questions per answer at most (quota)
 
 
 def _save_settings(conv, settings):
@@ -286,13 +327,8 @@ def _save_settings(conv, settings):
     conv["settings"] = {k: v for k, v in settings.items() if k in keep}
 
 
-def _keep(conv, msg):
-    if msg.get("reasoning") == "":
-        msg.pop("reasoning")
-    if msg.get("content") or msg.get("error") or msg.get("reasoning") or msg.get("consults"):
-        conv["messages"].append(msg)
-        conv["updated"] = time.time()
-        _write(conv)
+def _title_from(text):
+    return re.sub(r"\s+", " ", text).strip()[:70]
 
 
 async def send(cid, content, target, settings=None):
@@ -301,23 +337,25 @@ async def send(cid, content, target, settings=None):
     settings.consult == "auto": the model gets an ask_claude tool; its questions go to Claude (llm_claude) and the
     answers back to the model, shown as {"t": "consult", "q"} / {"t": "claude", ...} events."""
     from . import llm_claude
-    conv = get(cid)
-    settings = {**conv.get("settings", {}), **(settings or {})}
+    settings = {**get(cid).get("settings", {}), **(settings or {})}
     model_id = target.get("model_id")
     model = _model_of(model_id)
-    if content:
-        conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "content": content, "ts": time.time()})
-        if conv["title"] == "Yeni sohbet":
-            conv["title"] = re.sub(r"\s+", " ", content).strip()[:70]
-    _save_settings(conv, settings)
-    conv["updated"] = time.time()
-    _write(conv)
+
+    def add_user(conv):
+        if content:
+            conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "content": content,
+                                     "ts": time.time()})
+            if conv["title"] == "Yeni sohbet":
+                conv["title"] = _title_from(content)
+        _save_settings(conv, settings)
+    conv = _mutate(cid, add_user)
     msgs = local_view(conv["messages"], settings.get("system") or "")
     reply = {"id": _new_id(), "role": "assistant", "author": "local", "content": "", "reasoning": "",
              "model": model_id, "model_name": (model or {}).get("name") or model_id, "pc": target.get("pc"),
              "thinking": settings.get("thinking"), "ts": time.time()}
     yield {"t": "start", "id": reply["id"], "title": conv["title"]}
     consult = settings.get("consult") == "auto"
+    asked = 0  # Claude questions in this answer (each one costs the user's Claude quota)
     try:
         for rnd in range(MAX_CONSULTS + 1):
             calls, part = None, ""
@@ -345,8 +383,14 @@ async def send(cid, content, target, settings=None):
                     q = json.loads(x["arguments"] or "{}").get("question") or x["arguments"]
                 except ValueError:
                     q = x["arguments"]
-                yield {"t": "consult", "q": q}
                 entry = {"question": q}
+                if asked >= MAX_CLAUDE_CALLS:
+                    entry["error"] = f"bu cevapta en çok {MAX_CLAUDE_CALLS} kez Claude'a sorulabilir"
+                    reply.setdefault("consults", []).append(entry)
+                    msgs.append({"role": "tool", "tool_call_id": x["id"] or f"call{i}", "content": entry["error"]})
+                    continue
+                asked += 1
+                yield {"t": "consult", "q": q}
                 try:
                     ctx = llm_claude.transcript(conv["messages"][-8:], reply["model_name"])
                     ans = await llm_claude.ask(f"Sohbetin son kısmı:\n\n{ctx}\n\n---\nYerel modelin sana sorusu:\n{q}",
@@ -368,21 +412,23 @@ async def send(cid, content, target, settings=None):
         reply["error"] = str(e)
         yield {"t": "error", "error": str(e)}
     finally:
-        _keep(conv, reply)
+        _append(cid, reply)
 
 
 async def ask_claude_in_chat(cid, question, claude_model="sonnet"):
     """The user asks Claude inside a local-model chat: Claude sees the conversation and answers. The answer is
     saved as a message by "claude" (from then on the local model sees it as "[Claude]: ...")."""
     from . import llm_claude
-    conv = get(cid)
-    before = list(conv["messages"])
-    if question:
-        conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "content": question,
-                                 "to": "claude", "ts": time.time()})
-        if conv["title"] == "Yeni sohbet":
-            conv["title"] = re.sub(r"\s+", " ", question).strip()[:70]
-        _write(conv)
+    before = []
+
+    def add_question(conv):
+        before.extend(conv["messages"])
+        if question:
+            conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "content": question,
+                                     "to": "claude", "ts": time.time()})
+            if conv["title"] == "Yeni sohbet":
+                conv["title"] = _title_from(question)
+    conv = _mutate(cid, add_question)
     msg = {"id": _new_id(), "role": "assistant", "author": "claude", "content": "", "ts": time.time()}
     yield {"t": "start", "id": msg["id"], "title": conv["title"], "author": "claude"}
     try:
@@ -401,7 +447,7 @@ async def ask_claude_in_chat(cid, question, claude_model="sonnet"):
         msg["error"] = str(e)
         yield {"t": "error", "error": str(e)}
     finally:
-        _keep(conv, msg)
+        _append(cid, msg)
 
 
 DEBATE_LOCAL = ("Sen {name} adlı yerel bir dil modelisin ve Claude ile bir tartışma/sohbet yapıyorsun; kullanıcı "
@@ -421,30 +467,33 @@ async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonn
     topic = (topic or "").strip()
     if not topic:
         raise ValueError("Tartışma konusu boş")
-    conv = get(cid)
-    settings = {**conv.get("settings", {}), **(settings or {})}
+    settings = {**get(cid).get("settings", {}), **(settings or {})}
     model_id = target.get("model_id")
     model = _model_of(model_id)
     name = (model or {}).get("name") or model_id or "yerel model"
     rounds = max(1, min(int(rounds or 3), 10))
     starter = "yerel model" if first == "local" else "Claude"
-    conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "ts": time.time(), "debate": True,
-                             "content": f"Tartışma konusu: {topic}\n({rounds} tur, {starter} başlıyor)"})
-    if conv["title"] == "Yeni sohbet":
-        conv["title"] = ("Tartışma: " + re.sub(r"\s+", " ", topic).strip())[:70]
-    conv["debate"] = {"topic": topic, "rounds": rounds, "first": first, "claude_model": claude_model,
-                      "local_role": local_role, "claude_role": claude_role}
-    conv["updated"] = time.time()
-    _write(conv)
+
+    def add_topic(conv):
+        conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "ts": time.time(), "debate": True,
+                                 "content": f"Tartışma konusu: {topic}\n({rounds} tur, {starter} başlıyor)"})
+        if conv["title"] == "Yeni sohbet":
+            conv["title"] = ("Tartışma: " + re.sub(r"\s+", " ", topic).strip())[:70]
+        conv["debate"] = {"topic": topic, "rounds": rounds, "first": first, "claude_model": claude_model,
+                          "local_role": local_role, "claude_role": claude_role}
+    conv = _mutate(cid, add_topic)
     yield {"t": "start", "title": conv["title"]}
     order = ["local", "claude"] if first == "local" else ["claude", "local"]
     local_sys = DEBATE_LOCAL.format(name=name, topic=topic, role=f"Rolün: {local_role}\n" if local_role else "")
     claude_sys = DEBATE_CLAUDE.format(name=name, topic=topic, role=f"Rolün: {claude_role}\n" if claude_role else "")
-    start_at = len(conv["messages"])
+    said = []  # this debate's messages so far (the file may also get other changes meanwhile)
+
+    def keep(m):
+        if _append(cid, m):
+            said.append(m)
     total_cost = 0.0
     for rnd in range(rounds):
         for who in order:
-            said = conv["messages"][start_at:]
             if who == "local":
                 msg = {"id": _new_id(), "role": "assistant", "author": "local", "content": "", "reasoning": "",
                        "model": model_id, "model_name": name, "pc": target.get("pc"), "ts": time.time(),
@@ -466,14 +515,14 @@ async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonn
                         yield ev
                 except (asyncio.CancelledError, GeneratorExit):
                     msg["stopped"] = True
-                    _keep(conv, msg)
+                    keep(msg)
                     raise
                 except Exception as e:
                     msg["error"] = str(e)
-                    _keep(conv, msg)
+                    keep(msg)
                     yield {"t": "error", "error": str(e)}
                     return
-                _keep(conv, msg)
+                keep(msg)
             else:
                 msg = {"id": _new_id(), "role": "assistant", "author": "claude", "content": "", "ts": time.time(),
                        "round": rnd + 1}
@@ -487,12 +536,12 @@ async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonn
                     raise
                 except Exception as e:
                     msg["error"] = str(e)
-                    _keep(conv, msg)
+                    keep(msg)
                     yield {"t": "error", "error": str(e)}
                     return
                 total_cost += ans.get("cost_usd") or 0
                 msg.update(content=ans["text"], claude_model=ans["model"], cost_usd=ans["cost_usd"], seconds=ans["seconds"])
-                _keep(conv, msg)
+                keep(msg)
                 yield {"t": "c", "d": ans["text"]}
                 yield {"t": "done", "stats": {"seconds": ans["seconds"], "cost_usd": ans["cost_usd"], "model": ans["model"]}}
     yield {"t": "end", "cost_usd": round(total_cost, 4)}
@@ -501,15 +550,16 @@ async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonn
 async def ask_once(prompt, target, system="", settings=None, chat_id=None):
     """A question from Claude (the MCP tool) to a local model, saved like any other chat (the prompt's author is
     "claude"). chat_id continues an earlier one. Returns {"chat_id", "answer", "reasoning", "model", "pc", "stats"}."""
-    if chat_id:
-        conv = get(chat_id)
-    else:
-        conv = create("Claude → " + re.sub(r"\s+", " ", prompt).strip()[:60], {"system": system} if system else None)
-    if system:
-        conv["settings"]["system"] = system
+    cid = chat_id or create("Claude → " + re.sub(r"\s+", " ", prompt).strip()[:60],
+                            {"system": system} if system else None)["id"]
+
+    def add_prompt(conv):
+        if system:
+            conv["settings"]["system"] = system
+        conv["messages"].append({"id": _new_id(), "role": "user", "author": "claude", "content": prompt,
+                                 "ts": time.time(), "via": "mcp"})
+    conv = _mutate(cid, add_prompt)
     model = _model_of(target.get("model_id"))
-    conv["messages"].append({"id": _new_id(), "role": "user", "author": "claude", "content": prompt,
-                             "ts": time.time(), "via": "mcp"})
     # here Claude is the one asking: the local model sees its messages as plain user turns
     view = [{**m, "author": "user"} if m.get("author") == "claude" else m for m in conv["messages"]]
     msgs = local_view(view, conv["settings"].get("system") or "")
@@ -528,6 +578,6 @@ async def ask_once(prompt, target, system="", settings=None, chat_id=None):
         reply["error"] = str(e)
         raise
     finally:
-        _keep(conv, reply)
+        _append(cid, reply)
     return {"chat_id": conv["id"], "answer": reply["content"], "reasoning": reply.get("reasoning", ""),
             "model": reply["model_name"], "pc": reply["pc"], "stats": reply.get("stats")}
