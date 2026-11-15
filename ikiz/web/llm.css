@@ -1,0 +1,70 @@
+/* ---- LLM view (llm.js) ---- */
+.llm-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.llm-tabs { display: inline-flex; gap: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+.llm-tabs button { border: 0; background: transparent; color: var(--muted); padding: 5px 14px; border-radius: 7px; }
+.llm-tabs button.on { background: var(--panel-2); color: var(--text); }
+.llm-run { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-left: auto; font-size: 12.5px; }
+.llm-chip { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 99px; background: var(--panel);
+  border: 1px solid color-mix(in srgb, var(--pc, var(--info)) 45%, transparent); }
+.llm-chip small { color: var(--muted); }
+.ok { color: var(--ok); }
+.warntxt { color: var(--warn); }
+
+/* catalog */
+.llm-filter { margin-bottom: 12px; gap: 6px; }
+.llm-filter input { width: 200px; }
+.llm-cat { display: flex; flex-direction: column; gap: 10px; }
+.llm-model { padding: 12px 14px; }
+.llm-model > .row { gap: 6px; flex-wrap: wrap; }
+.llm-name { font-size: 15px; margin-right: 4px; }
+.llm-th { background: #5aa9ff22; color: var(--info); }
+.llm-profiles { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.llm-prof { display: grid; grid-template-columns: minmax(170px, 1.1fr) minmax(160px, 1.4fr) minmax(170px, 1.2fr) auto; gap: 10px;
+  align-items: center; padding: 7px 10px; border-radius: 9px; background: var(--panel-2); }
+.llm-where { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.llm-where .small { margin-left: 6px; color: var(--muted); }
+.llm-acts { display: flex; gap: 6px; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+.llm-acts select { padding: 3px 6px; font-size: 12.5px; }
+.llm-dl { display: flex; flex-direction: column; gap: 3px; }
+
+/* setup */
+.llm-pc .kv { margin-top: 6px; }
+.llm-pc .banner { margin: 6px 0; }
+
+/* chat */
+.llm-chat { display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); gap: 16px; height: calc(100vh - 150px); min-height: 460px; }
+main:has(.llm-chat) { padding-bottom: 14px; }
+.llm-side { display: flex; flex-direction: column; min-height: 0; padding: 12px; gap: 10px; }
+.llm-list { flex: 1; overflow: auto; min-height: 0; margin: 0 -6px; padding: 0 6px; }
+.llm-list .crow { cursor: pointer; }
+.llm-list .crow .row { gap: 6px; }
+.llm-del { padding: 0 6px; opacity: 0; }
+.crow:hover .llm-del { opacity: 1; }
+.llm-main { display: flex; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
+.llm-head { padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.llm-head .ctitle { font-size: 15px; font-weight: 600; cursor: text; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.llm-main .composer select { max-width: 260px; }
+.llm-set summary { font-size: 12px; color: var(--muted); margin: 0; }
+.llm-set[open] { display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
+.llm-set label.small { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+.llm-set textarea { min-height: 44px; }
+.llm-msg { margin: 12px 0 18px; }
+.llm-msg .msg.asst { margin: 6px 0 4px; }
+.llm-meta { display: flex; gap: 6px; align-items: center; min-height: 22px; flex-wrap: wrap; }
+.llm-meta button { padding: 0 8px; font-size: 11.5px; opacity: .7; }
+.llm-meta button:hover { opacity: 1; }
+.llm-think { margin: 4px 0 6px; border-left: 2px solid #5aa9ff55; padding-left: 10px; }
+.llm-think summary { margin: 0; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.llm-think-t { white-space: pre-wrap; color: var(--faint); font-size: 12.5px; line-height: 1.5; max-height: 360px; overflow: auto; margin-top: 4px; }
+
+@media (max-width: 1100px) {
+  .llm-prof { grid-template-columns: 1fr 1fr; }
+  .llm-acts { justify-content: flex-start; }
+}
+@media (max-width: 860px) {
+  .llm-chat { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .llm-side { max-height: 240px; }
+  .llm-main { height: 75dvh; }
+  .llm-prof { grid-template-columns: 1fr; }
+  .llm-run { margin-left: 0; }
+}

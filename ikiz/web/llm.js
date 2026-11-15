@@ -1,0 +1,634 @@
+"use strict";
+/* LLM view: local models on the home PCs (llama.cpp). Loaded before app.js; uses its helpers ($, esc, api, post,
+   toast, md, S...) only at call time. Tabs: Sohbet (chats + history), Modeller (catalog), Kurulum (engine per PC). */
+
+const L = {
+  tab: "sohbet", cat: {}, catAt: 0, chats: [], chatsAt: 0, cur: null, curPc: null, stream: null,
+  filter: "all", q: "", sel: {}, catBusy: false,
+};
+const GBy = 1024 ** 3;
+const llmSelf = () => S.machines.find((m) => m.self) || S.machines[0];
+const llmOn = (m) => S.online[m.name] !== false && S.llm[m.name];
+const kctx = (n) => (n >= 1024 ? `${Math.round(n / 1024)}k` : String(n));
+const gb = (b) => `${(b / GBy).toFixed(1)} GB`;
+
+/* ---------- data ---------- */
+async function llmLoadCatalogs(force) {
+  if (L.catBusy || (!force && Date.now() - L.catAt < 15000)) return;
+  L.catBusy = true;
+  try {
+    await Promise.all(S.machines.map(async (m) => {
+      try { L.cat[m.name] = await api(m, "/api/llm/catalog", { timeout: 8000 }); } catch { /* offline or old agent */ }
+    }));
+    L.catAt = Date.now();
+  } finally { L.catBusy = false; }
+}
+
+async function llmLoadChats() {
+  const lists = await Promise.all(S.machines.map(async (m) => {
+    try { return (await api(m, "/api/llm/chats", { timeout: 6000 })).map((c) => ({ ...c, pc: m.name })); } catch { return []; }
+  }));
+  L.chats = lists.flat().sort((a, b) => b.updated - a.updated);
+  L.chatsAt = Date.now();
+}
+
+// one list of catalog models (same ids on every PC) + the per-PC custom ones
+function llmModels() {
+  const byId = new Map();
+  for (const m of S.machines) {
+    for (const x of L.cat[m.name]?.models || []) {
+      if (!byId.has(x.id)) byId.set(x.id, { ...x, localBy: {}, dlBy: {} });
+      byId.get(x.id).localBy[m.name] = x.local;
+    }
+  }
+  return [...byId.values()];
+}
+const llmModel = (id) => llmModels().find((x) => x.id === id);
+const thinkLevels = () => Object.values(L.cat).find((c) => c?.thinking_levels)?.thinking_levels || [];
+
+// running llama-servers: [{pc, port, model_id, model_name, ctx, healthy, profile, rpc}]
+function llmRunning() {
+  return S.machines.flatMap((m) => {
+    const sv = S.llm[m.name]?.server;
+    return sv && sv.running ? [{ pc: m.name, ...sv }] : [];
+  });
+}
+
+/* ---------- mount / tabs ---------- */
+function mountLlm(args = []) {
+  if (["sohbet", "modeller", "kurulum"].includes(args[0])) L.tab = args[0];
+  $("#view").className = "llmv";
+  $("#view").innerHTML = `
+    <div class="llm-top">
+      <div class="llm-tabs">
+        <button data-tab="sohbet">Sohbet</button><button data-tab="modeller">Modeller</button><button data-tab="kurulum">Kurulum</button>
+      </div>
+      <div class="llm-run" id="llm-run"></div>
+    </div>
+    <div id="llm-body"></div>`;
+  $$(".llm-tabs button").forEach((b) => (b.onclick = () => llmTab(b.dataset.tab)));
+  llmTab(L.tab);
+  llmLoadCatalogs(true).then(() => { if (S.view === "llm") llmRender(); });
+}
+
+function llmTab(t) {
+  L.tab = t;
+  if (location.hash !== `#llm/${t}`) history.replaceState(null, "", `#llm/${t}`);
+  $$(".llm-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
+  const body = $("#llm-body");
+  body.className = `llm-${t}`;
+  delete body.dataset.html;
+  if (t === "sohbet") llmMountChat();
+  else body.innerHTML = "";
+  llmRender();
+}
+
+// app.js calls this after each /api/llm poll
+function updateLlm() {
+  if (S.view !== "llm" || !$("#llm-body")) return;
+  for (const m of S.machines) {
+    const d = S.llm[m.name]?.downloads || {};
+    if (Object.values(d).some((x) => x.state === "done") && L.lastDone?.[m.name] !== JSON.stringify(d)) {
+      L.lastDone = { ...(L.lastDone || {}), [m.name]: JSON.stringify(d) };
+      llmLoadCatalogs(true);
+    }
+  }
+  llmLoadCatalogs(false);
+  llmRender();
+}
+
+function llmRender() {
+  llmRenderRunning();
+  if (L.tab === "kurulum") llmRenderSetup();
+  else if (L.tab === "modeller") llmRenderModels();
+  else llmRenderChatChrome();
+}
+
+function llmRenderRunning() {
+  const el = $("#llm-run");
+  if (!el) return;
+  const run = llmRunning();
+  el.innerHTML = run.length ? run.map((r) => {
+    const m = mach(r.pc);
+    return `<span class="llm-chip ${m?.cls || ""}"><span class="dot ${r.healthy ? "on" : ""}"></span>${esc(r.model_name || r.model_id)}
+      <small>${esc(r.profile_label || r.pc)} · ${kctx(r.ctx)}${r.healthy ? "" : " · yükleniyor…"}</small></span>`;
+  }).join("") : `<span class="faint">Çalışan model yok</span>`;
+}
+
+/* ---------- Kurulum ---------- */
+function llmRenderSetup() {
+  const body = $("#llm-body");
+  const html = `<div class="grid2">${S.machines.map((m) => {
+    const l = S.llm[m.name];
+    if (!l || !S.online[m.name]) return offlineCard(m);
+    const e = l.engine, inst = l.install || {}, sv = l.server, rpc = l.rpc;
+    const running = inst.state === "running";
+    return `<div class="card ${m.cls} llm-pc" data-pc="${esc(m.name)}">
+      <div class="pc-head"><span class="tag">${esc(m.name)}</span>
+        <span class="sub">${e.installed ? `llama.cpp ${esc(e.version || "?")}` : "llama.cpp kurulu değil"}</span></div>
+      ${e.blocked ? `<div class="banner err"><span>${esc(e.blocked)}</span></div>` : ""}
+      ${l.external ? `<div class="banner"><span>${l.external.port} portunda ikiz dışında bir llama-server çalışıyor
+        (${esc((l.external.models || []).join(", ") || "model ?")}). ikiz bu PC'de model başlatmadan önce onu kapat.</span></div>` : ""}
+      <div class="kv">
+        <span>Motor</span><span class="mono">${esc(e.dir)}</span>
+        <span>Klasör</span><span class="mono">${esc(l.home)}</span>
+        <span>Modeller</span><span class="mono">${esc(l.disk.path)} · ${l.disk.free_gb ?? "?"} GB boş</span>
+        <span>Model sunucusu</span><span>${sv.running ? (sv.healthy ? `<b class="ok">hazır</b>` : "yükleniyor…") + ` · ${esc(sv.model_name || "")} · port ${sv.port}` : "kapalı"}</span>
+        <span>GPU paylaşımı</span><span>${rpc.running ? `<b class="ok">açık</b> · port ${rpc.port}${rpc.used_by ? ` · ${esc(rpc.used_by)} kullanıyor` : ""}` : "kapalı"}</span>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary sm" data-act="setup" ${running ? "disabled" : ""}>${e.installed ? "Klasörleri hazırla" : "Tek tuşla kur (llama.cpp CUDA)"}</button>
+        ${e.installed ? `<button class="sm" data-act="update" ${running ? "disabled" : ""} title="GitHub'daki son resmi CUDA sürümünü ayrı bir klasöre kurar">Motoru güncelle</button>` : ""}
+        <span class="spacer"></span>
+        <button class="sm" data-act="rpc" ${!e.has_rpc || sv.running ? "disabled" : ""}>${rpc.running ? "Paylaşımı kapat" : "GPU'yu paylaş"}</button>
+        ${sv.running ? `<button class="danger sm" data-act="stop">Modeli durdur</button>` : ""}
+      </div>
+      ${inst.state ? `<div class="${inst.state === "error" ? "errtxt" : "faint"}" style="margin-top:8px">${esc(inst.detail)}</div>` : ""}
+      ${sv.error ? `<div class="inline-err" style="margin-top:8px">${esc(sv.error)}</div>` : ""}
+      <details><summary>Kayıtlar</summary><div class="log">${esc(l.server_log || "(llama-server kaydı yok)")}</div>
+        <div class="log">${esc(l.rpc_log || "(rpc-server kaydı yok)")}</div></details>
+    </div>`;
+  }).join("")}</div>
+  <p class="faint">Tek tuşla kurulum: modeller ve llama.cpp için <code>&lt;sürücü&gt;:\\llm</code> klasörünü (varsa mevcut olanı) kullanır ve
+  GitHub'daki resmi llama.cpp CUDA paketini kurar. Var olan kurulum ezilmez. RPC ile birlikte çalışacak PC'lerde llama.cpp sürümü aynı olmalı.
+  Modelleri <b>Modeller</b> sekmesinden indir.</p>`;
+  if (body.dataset.html !== html) {
+    const open = new Set($$(".llm-pc details[open]", body).map((d) => d.closest(".llm-pc").dataset.pc));
+    body.dataset.html = html;
+    body.innerHTML = html;
+    $$(".llm-pc", body).forEach((c) => { if (open.has(c.dataset.pc)) $("details", c).open = true; });
+    $$(".llm-pc [data-act]", body).forEach((b) => (b.onclick = () => llmSetupAct(b.closest(".llm-pc").dataset.pc, b.dataset.act)));
+  }
+}
+
+async function llmSetupAct(pc, act) {
+  const m = mach(pc), l = S.llm[pc];
+  try {
+    if (act === "setup") {
+      if (!l.engine.installed && !confirm(`${pc}: llama.cpp (resmi CUDA paketi, ~300-700 MB) GitHub'dan indirilip ${l.home}\\llama içine kurulacak. Devam?`)) return;
+      S.llm[pc] = await post(m, "/api/llm/setup");
+    } else if (act === "update") {
+      if (!confirm(`${pc}: llama.cpp'nin son sürümü (~300-700 MB) ayrı bir klasöre indirilecek. Diğer PC'lerle aynı sürüm olmazsa RPC çalışmaz. Devam?`)) return;
+      S.llm[pc] = await post(m, "/api/llm/setup", { update: true });
+    } else if (act === "rpc") {
+      await post(m, `/api/llm/rpc/${l.rpc.running ? "stop" : "start"}`);
+    } else if (act === "stop") {
+      await post(m, "/api/llm/stop");
+    }
+  } catch (e) { toast("LLM", e.message, "error", m); }
+  pollView();
+}
+
+/* ---------- Modeller ---------- */
+const FILTERS = [["all", "Tümü"], ["ready", "İndirilmiş"], ["thinking", "Düşünen"], ["kod", "Kod"], ["abliterated", "Abliterated"], ["büyük", "Büyük"]];
+
+function llmProfileState(x, p) {
+  const host = mach(p.host);
+  const loc = x.localBy[p.host];
+  const st = S.llm[p.host];
+  const dl = st?.downloads?.[x.id];
+  const sv = st?.server;
+  const running = sv?.running && sv.model_id === x.id && sv.profile === p.id;
+  return { host, loc, dl, sv, running, online: !!(host && S.online[p.host] && st) };
+}
+
+function llmRenderModels() {
+  const body = $("#llm-body");
+  if (!body.querySelector(".llm-cat")) {
+    body.innerHTML = `<div class="llm-filter row">
+        ${FILTERS.map(([k, t]) => `<button class="pchip ${L.filter === k ? "on" : ""}" data-f="${k}">${t}</button>`).join("")}
+        <span class="spacer"></span><input id="llm-q" placeholder="Model ara…" value="${esc(L.q)}">
+      </div><div class="llm-cat"></div>`;
+    $$("[data-f]", body).forEach((b) => (b.onclick = () => { L.filter = b.dataset.f; body.innerHTML = ""; llmRenderModels(); }));
+    $("#llm-q").oninput = (e) => { L.q = e.target.value; llmRenderModels(); };
+  }
+  let models = llmModels();
+  if (!models.length) { $(".llm-cat", body).innerHTML = `<div class="empty">Katalog yükleniyor…</div>`; return; }
+  const q = L.q.trim().toLowerCase();
+  models = models.filter((x) => {
+    if (q && !`${x.name} ${x.family || ""} ${(x.tags || []).join(" ")}`.toLowerCase().includes(q)) return false;
+    if (L.filter === "ready") return Object.values(x.localBy).some((s) => s?.state === "ready");
+    if (L.filter === "thinking") return x.thinking && !["none"].includes(x.thinking.type);
+    if (L.filter === "abliterated") return x.abliterated;
+    if (L.filter !== "all") return (x.tags || []).includes(L.filter);
+    return true;
+  });
+  const html = models.map(llmModelCard).join("") || `<div class="empty">Bu filtreye uyan model yok.</div>`;
+  const cat = $(".llm-cat", body);
+  if (cat.dataset.html === html) return;
+  // keep the user's context choices across re-renders
+  $$("select.ctxsel", cat).forEach((s) => (L.sel[s.dataset.k] = s.value));
+  cat.dataset.html = html;
+  cat.innerHTML = html;
+  $$("select.ctxsel", cat).forEach((s) => { if (L.sel[s.dataset.k]) s.value = L.sel[s.dataset.k]; s.onchange = () => (L.sel[s.dataset.k] = s.value); });
+  $$("[data-do]", cat).forEach((b) => (b.onclick = () => llmModelAct(b.dataset.do, b.dataset.id, b.dataset.p)));
+}
+
+function llmCtxChoices(x, p) {
+  const top = Math.min(p.ctx_max || 0, x.ctx_train || 1e9);
+  const steps = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576].filter((c) => c <= top);
+  return steps.length ? steps : [top];
+}
+
+function llmModelCard(x) {
+  const th = x.thinking?.type;
+  const tags = [
+    x.arch && `<span class="chip">${esc(x.arch)}</span>`, x.quant && `<span class="chip">${esc(x.quant)}</span>`,
+    x.size_gb && `<span class="chip">${x.size_gb} GB</span>`,
+    th && th !== "none" && `<span class="chip llm-th" title="Düşünme: ${esc(th)}">düşünen</span>`,
+    x.abliterated && `<span class="chip warn" title="Reddetme davranışı kaldırılmış (abliterated) sürüm">abliterated</span>`,
+    x.custom && `<span class="chip">diskte bulundu</span>`,
+    ...(x.tags || []).filter((t) => !["thinking"].includes(t)).map((t) => `<span class="chip">${esc(t)}</span>`),
+  ].filter(Boolean).join("");
+  return `<div class="card llm-model">
+    <div class="row"><b class="llm-name">${esc(x.name)}</b>${tags}</div>
+    ${x.notes ? `<div class="faint small" style="margin-top:4px">${esc(x.notes)}</div>` : ""}
+    <div class="llm-profiles">${x.profiles.map((p) => llmProfileRow(x, p)).join("")}</div>
+  </div>`;
+}
+
+function llmProfileRow(x, p) {
+  const s = llmProfileState(x, p);
+  const k = `${x.id}|${p.id}`;
+  const ctxs = llmCtxChoices(x, p);
+  const def = p.ctx_default && ctxs.includes(p.ctx_default) ? p.ctx_default : ctxs[ctxs.length - 1];
+  const where = [p.host, ...(p.rpc || [])].map((n) => `<span class="badge ${mach(n)?.cls || ""}">${esc(n)}</span>`).join(p.rpc?.length ? "+" : "");
+  const size = s.loc?.size || (x.files || []).reduce((a, f) => a + (f.size || 0), 0);
+  let state, acts = "";
+  if (!s.host) state = `<span class="faint">${esc(p.host)} tanımlı değil</span>`;
+  else if (!s.online) state = `<span class="faint">${esc(p.host)} kapalı</span>`;
+  else if (s.dl?.state === "running") {
+    const pc = s.dl.total ? (s.dl.done / s.dl.total) * 100 : 0;
+    state = `<div class="llm-dl">${bar(pc)}<span class="small">${gb(s.dl.done)} / ${gb(s.dl.total)} · ${s.dl.speed} MB/s</span></div>`;
+    acts = `<button class="sm" data-do="cancel" data-id="${esc(x.id)}" data-p="${esc(p.id)}">İptal</button>`;
+  } else if (s.loc?.state === "ready") {
+    state = `<span class="ok small">${esc(p.host)}'de indirilmiş</span>`;
+    if (s.running) {
+      state = `<span class="ok small">${s.sv.healthy ? "çalışıyor" : "yükleniyor…"} · ${kctx(s.sv.ctx)}</span>`;
+      acts = `<button class="primary sm" data-do="chat" data-id="${esc(x.id)}" data-p="${esc(p.id)}">Sohbet</button>
+        <button class="danger sm" data-do="stop" data-id="${esc(x.id)}" data-p="${esc(p.id)}">Durdur</button>`;
+    } else {
+      acts = `<select class="ctxsel" data-k="${esc(k)}" title="Context window">${ctxs.map((c) => `<option value="${c}" ${c === def ? "selected" : ""}>${kctx(c)} context</option>`).join("")}</select>
+        <button class="primary sm" data-do="start" data-id="${esc(x.id)}" data-p="${esc(p.id)}">Başlat</button>`;
+    }
+  } else {
+    const free = S.llm[p.host]?.disk?.free_gb;
+    const err = s.dl?.state === "error" ? `<span class="errtxt small" title="${esc(s.dl.error)}">indirme hatası · </span>` : "";
+    const part = s.loc?.state === "partial" || s.dl?.state === "cancelled" ? "Devam et" : "İndir";
+    state = `${err}<span class="faint small">${esc(p.host)}'de yok · ${gb(size)} · ${free ?? "?"} GB boş</span>`;
+    acts = x.custom ? "" : `<button class="sm" data-do="download" data-id="${esc(x.id)}" data-p="${esc(p.id)}">${part}</button>`;
+  }
+  return `<div class="llm-prof">
+    <div class="llm-where">${where}<span class="small">${esc(p.label || p.id)}</span></div>
+    <div class="small muted">${kctx(ctxs[0])}–${kctx(ctxs[ctxs.length - 1])} context${p.speed ? ` · ${esc(p.speed)}` : ""}</div>
+    <div class="llm-state">${state}</div>
+    <div class="llm-acts">${acts}${s.loc?.state === "ready" && !s.running && !x.custom ? `<button class="ghost sm" title="${esc(p.host)}'den sil" data-do="delete" data-id="${esc(x.id)}" data-p="${esc(p.id)}">Sil</button>` : ""}</div>
+  </div>`;
+}
+
+async function llmModelAct(act, id, pid) {
+  const x = llmModel(id), p = x.profiles.find((q) => q.id === pid), m = mach(p.host);
+  try {
+    if (act === "download") {
+      const size = (x.files || []).reduce((a, f) => a + (f.size || 0), 0);
+      if (!confirm(`${x.name} (${x.quant || ""}) Hugging Face'ten ${p.host} PC'sine indirilecek.\nKaynak: huggingface.co/${x.repo}\nBoyut: ${gb(size)} · ${S.llm[p.host]?.disk?.path}: ${S.llm[p.host]?.disk?.free_gb} GB boş\nDevam?`)) return;
+      await post(m, "/api/llm/download", { model_id: id });
+    } else if (act === "cancel") {
+      await post(m, "/api/llm/download/cancel", { model_id: id });
+    } else if (act === "delete") {
+      if (!confirm(`${x.name} dosyaları ${p.host} PC'sinden kalıcı olarak silinecek (${gb(x.localBy[p.host]?.size || 0)}). Emin misin?`)) return;
+      await post(m, "/api/llm/models/delete", { model_id: id });
+      await llmLoadCatalogs(true);
+    } else if (act === "start") {
+      await llmStart(x, p, +(L.sel[`${id}|${pid}`] || p.ctx_default || 0));
+    } else if (act === "stop") {
+      await post(m, "/api/llm/stop");
+    } else if (act === "chat") {
+      llmOpenNewChat({ pc: p.host, model_id: id });
+    }
+  } catch (e) { toast("LLM", e.message, "error", m); }
+  pollView();
+}
+
+async function llmStart(x, p, ctx) {
+  const m = mach(p.host);
+  // one model per PC; a PC lending its GPU can't run its own model either
+  for (const r of llmRunning()) {
+    if (r.pc === p.host || (p.rpc || []).includes(r.pc)) {
+      if (!confirm(`${r.pc}'de ${r.model_name || r.model_id} çalışıyor; durdurulup ${x.name} başlatılsın mı?`)) return;
+      await post(mach(r.pc), "/api/llm/stop");
+    }
+  }
+  for (const n of p.rpc || []) {
+    const st = S.llm[n];
+    if (st?.rpc?.running && st.rpc.used_by && st.rpc.used_by !== p.host) throw new Error(`${n}'in GPU'su ${st.rpc.used_by} tarafından kullanılıyor`);
+  }
+  toast("Model başlatılıyor", `${x.name} · ${p.label} · ${kctx(ctx)} context`, "info", m);
+  S.llm[p.host] = { ...S.llm[p.host], server: await post(m, "/api/llm/start", { model_id: x.id, profile_id: p.id, ctx }) };
+  llmOpenNewChat({ pc: p.host, model_id: x.id });
+}
+
+/* ---------- Sohbet ---------- */
+function llmMountChat() {
+  const body = $("#llm-body");
+  body.innerHTML = `<div class="llm-chat">
+    <div class="card llm-side">
+      <div class="row"><button class="primary sm" id="lc-new">+ Yeni sohbet</button><span class="spacer"></span>
+        <input id="lc-q" placeholder="Ara…" style="width:120px"></div>
+      <div class="llm-list" id="lc-list"></div>
+    </div>
+    <div class="card llm-main">
+      <div class="llm-head" id="lc-head"></div>
+      <div class="chat-wrap"><div class="chat-log" id="lc-log"><div></div></div></div>
+      <div class="composer">
+        <details class="llm-set" id="lc-set"><summary>Ayarlar</summary>
+          <label class="small">Sistem mesajı<textarea id="lc-sys" rows="2" placeholder="(boş)"></textarea></label>
+          <div class="row"><label class="inline small">Sıcaklık <input id="lc-temp" type="number" step="0.05" min="0" max="2" style="width:70px" placeholder="model"></label>
+            <label class="inline small">En çok token <input id="lc-max" type="number" min="16" style="width:90px" placeholder="sınırsız"></label>
+            <label class="inline small">Düşünme bütçesi <input id="lc-budget" type="number" min="0" style="width:90px" placeholder="seviyeye göre"></label></div>
+        </details>
+        <textarea id="lc-in" placeholder="Mesaj yaz… (Enter gönderir, Shift+Enter yeni satır)"></textarea>
+        <div class="row">
+          <select id="lc-model" title="Hangi çalışan modelle konuşulacak"></select>
+          <select id="lc-think" title="Düşünme seviyesi"></select>
+          <select id="lc-ctx" title="Context window (değiştirmek modeli yeniden başlatır)"></select>
+          <span class="spacer"></span><span class="faint small" id="lc-usage"></span>
+          <button class="danger" id="lc-stop" hidden>Durdur</button><button class="primary" id="lc-send">Gönder</button>
+        </div>
+      </div>
+    </div></div>`;
+  $("#lc-new").onclick = () => llmOpenNewChat();
+  $("#lc-q").oninput = llmRenderList;
+  $("#lc-send").onclick = llmSend;
+  $("#lc-stop").onclick = () => L.stream?.abort();
+  $("#lc-in").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); llmSend(); } };
+  $("#lc-model").onchange = () => { L.target = llmParseTarget($("#lc-model").value); llmRenderChatChrome(); };
+  $("#lc-think").onchange = () => (L.think = $("#lc-think").value);
+  $("#lc-ctx").onchange = llmChangeCtx;
+  for (const id of ["lc-sys", "lc-temp", "lc-max", "lc-budget"]) $(`#${id}`).onchange = llmSaveSettings;
+  llmLoadChats().then(llmRenderList);
+  if (L.cur) llmRenderConv(); else llmRenderEmpty();
+}
+
+const llmParseTarget = (v) => { if (!v) return null; const [pc, model_id] = v.split("|"); return { pc, model_id }; };
+
+function llmTargetInfo() {
+  const run = llmRunning();
+  let t = L.target && run.find((r) => r.pc === L.target.pc && r.model_id === L.target.model_id);
+  if (!t && run.length === 1) t = run[0];
+  if (!t && L.cur) {
+    const last = [...L.cur.messages].reverse().find((x) => x.model);
+    t = last && run.find((r) => r.model_id === last.model);
+  }
+  return t || run.find((r) => r.healthy) || run[0] || null;
+}
+
+function llmRenderChatChrome() {
+  if (L.tab !== "sohbet" || !$("#lc-model")) return;
+  const run = llmRunning();
+  const t = llmTargetInfo();
+  if (t) L.target = { pc: t.pc, model_id: t.model_id };
+  const ms = $("#lc-model");
+  const opts = run.length ? run.map((r) => `<option value="${esc(r.pc)}|${esc(r.model_id)}">${esc(r.model_name || r.model_id)} · ${esc(r.profile_label || r.pc)}${r.healthy ? "" : " (yükleniyor)"}</option>`).join("")
+    : `<option value="">Çalışan model yok: Modeller'den başlat</option>`;
+  if (ms.dataset.h !== opts) { ms.dataset.h = opts; ms.innerHTML = opts; }
+  if (t) ms.value = `${t.pc}|${t.model_id}`;
+  const x = t && llmModel(t.model_id);
+  // thinking levels the model's mechanism supports
+  const kind = x?.thinking?.type || "none";
+  let lv = thinkLevels();
+  if (kind === "none") lv = [];
+  if (kind === "effort") lv = lv.filter((l) => l.id !== "off");
+  const th = $("#lc-think");
+  const thH = lv.length ? lv.map((l) => `<option value="${l.id}">Düşünme: ${esc(l.label)}</option>`).join("") : `<option value="">Düşünme yok</option>`;
+  if (th.dataset.h !== thH) {
+    th.dataset.h = thH; th.innerHTML = thH;
+    const want = L.cur?.settings?.thinking || L.think || x?.thinking?.default || "medium";
+    th.value = lv.some((l) => l.id === want) ? want : (lv[0]?.id || "");
+    L.think = th.value;
+  }
+  th.disabled = !lv.length;
+  // context: choices of the running profile; changing restarts the model
+  const cs = $("#lc-ctx");
+  const p = x && x.profiles.find((q) => q.id === t.profile);
+  const ctxs = p ? llmCtxChoices(x, p) : [];
+  const cH = ctxs.length ? ctxs.map((c) => `<option value="${c}">${kctx(c)} context</option>`).join("") : `<option value="">context –</option>`;
+  if (cs.dataset.h !== cH) { cs.dataset.h = cH; cs.innerHTML = cH; }
+  if (t?.ctx && document.activeElement !== cs) cs.value = String(t.ctx);
+  cs.disabled = !p;
+  llmRenderUsage(t);
+  $("#lc-send").disabled = !t || !t.healthy || !!L.stream;
+  $("#lc-send").title = !t ? "Önce bir model başlat" : !t.healthy ? "Model yükleniyor" : "";
+  if (Date.now() - L.chatsAt > 15000) llmLoadChats().then(llmRenderList);
+}
+
+function llmRenderUsage(t) {
+  const el = $("#lc-usage");
+  if (!el) return;
+  const last = L.cur && [...L.cur.messages].reverse().find((x) => x.stats);
+  const used = last ? (last.stats.prompt_tokens || 0) + (last.stats.tokens || 0) : 0;
+  el.textContent = t && used ? `context: ${used.toLocaleString("tr")} / ${t.ctx.toLocaleString("tr")} token (%${Math.round((used / t.ctx) * 100)})` : "";
+  el.className = `small ${t && used / t.ctx > 0.9 ? "errtxt" : t && used / t.ctx > 0.75 ? "warntxt" : "faint"}`;
+}
+
+async function llmChangeCtx() {
+  const t = llmTargetInfo(), ctx = +$("#lc-ctx").value;
+  if (!t || !ctx || ctx === t.ctx) return;
+  const x = llmModel(t.model_id), p = x?.profiles.find((q) => q.id === t.profile);
+  if (!p || !confirm(`${x.name} ${kctx(ctx)} context ile yeniden başlatılacak (yükleme birkaç saniye-dakika sürer). Devam?`)) { $("#lc-ctx").value = String(t.ctx); return; }
+  try {
+    const m = mach(p.host);
+    await post(m, "/api/llm/stop");
+    S.llm[p.host] = { ...S.llm[p.host], server: await post(m, "/api/llm/start", { model_id: x.id, profile_id: p.id, ctx }) };
+  } catch (e) { toast("LLM", e.message, "error"); }
+  pollView();
+}
+
+function llmRenderList() {
+  const el = $("#lc-list");
+  if (!el) return;
+  const q = ($("#lc-q")?.value || "").trim().toLowerCase();
+  const list = L.chats.filter((c) => !q || c.title.toLowerCase().includes(q));
+  el.innerHTML = list.length ? list.map((c) => `<a class="crow ${L.cur?.id === c.id ? "sel" : ""}" data-id="${esc(c.id)}" data-pc="${esc(c.pc)}">
+      <div class="row"><span class="ctitle">${esc(c.title)}</span><span class="spacer"></span>
+        <button class="ghost sm llm-del" title="Sohbeti sil">✕</button></div>
+      <div class="row small faint">${S.machines.length > 1 ? badge(mach(c.pc) || { name: c.pc, cls: "" }) : ""}<span>${esc(c.model || "")}</span>
+        <span class="spacer"></span><span>${ago(c.updated)}</span></div></a>`).join("")
+    : `<div class="empty">${L.chats.length ? "Eşleşen sohbet yok" : "Henüz sohbet yok"}</div>`;
+  $$(".crow", el).forEach((a) => {
+    a.onclick = (e) => { if (!e.target.closest(".llm-del")) llmOpenChat(a.dataset.pc, a.dataset.id); };
+    $(".llm-del", a).onclick = async (e) => {
+      e.stopPropagation();
+      const c = L.chats.find((x) => x.id === a.dataset.id);
+      if (!confirm(`"${c.title}" sohbeti silinsin mi? Geri alınamaz.`)) return;
+      try { await api(mach(a.dataset.pc), `/api/llm/chats/${a.dataset.id}`, { method: "DELETE" }); } catch (err) { return toast("Sohbet", err.message, "error"); }
+      if (L.cur?.id === a.dataset.id) { L.cur = null; llmRenderEmpty(); }
+      L.chats = L.chats.filter((x) => x.id !== a.dataset.id);
+      llmRenderList();
+    };
+  });
+}
+
+function llmRenderEmpty() {
+  const head = $("#lc-head"); if (!head) return;
+  head.innerHTML = `<div class="ctitle">Yeni sohbet</div>`;
+  const run = llmRunning();
+  $("#lc-log").firstElementChild.innerHTML = `<div class="pj-hint empty">${run.length
+    ? "Bir mesaj yazınca yeni bir sohbet başlar. Sohbetler bu paneli sunan PC'de saklanır."
+    : `Çalışan model yok. <a href="#" id="lc-go">Modeller</a> sekmesinden bir model başlat.`}</div>`;
+  const go = $("#lc-go"); if (go) go.onclick = (e) => { e.preventDefault(); llmTab("modeller"); };
+  llmFillSettings({});
+  llmRenderChatChrome();
+}
+
+function llmOpenNewChat(target) {
+  L.cur = null; L.curPc = null;
+  if (target) L.target = target;
+  if (L.tab !== "sohbet") llmTab("sohbet"); else llmRenderEmpty();
+  llmRenderList();
+  setTimeout(() => $("#lc-in")?.focus(), 50);
+}
+
+async function llmOpenChat(pc, id) {
+  if (L.stream) return toast("Sohbet", "Önce süren cevabı bitir ya da durdur", "warn");
+  try { L.cur = await api(mach(pc), `/api/llm/chats/${id}`); L.curPc = pc; } catch (e) { return toast("Sohbet", e.message, "error"); }
+  const th = $("#lc-think"); if (th) th.dataset.h = ""; // re-pick the level saved with this chat
+  llmRenderList();
+  llmRenderConv();
+}
+
+function llmFillSettings(s) {
+  if (!$("#lc-sys")) return;
+  $("#lc-sys").value = s.system || "";
+  $("#lc-temp").value = s.sampling?.temperature ?? "";
+  $("#lc-max").value = s.max_tokens || "";
+  $("#lc-budget").value = s.budget ?? "";
+}
+
+function llmSettings() {
+  const num = (id) => ($(`#${id}`).value === "" ? null : +$(`#${id}`).value);
+  const s = { thinking: $("#lc-think").value || null, system: $("#lc-sys").value.trim(), max_tokens: num("lc-max"), budget: num("lc-budget") };
+  if (num("lc-temp") != null) s.sampling = { temperature: num("lc-temp") };
+  return s;
+}
+
+async function llmSaveSettings() {
+  if (!L.cur) return;
+  try { await api(mach(L.curPc), `/api/llm/chats/${L.cur.id}`, { method: "PATCH", json: { settings: llmSettings() } }); } catch { /* saved with the next message anyway */ }
+}
+
+function llmRenderConv() {
+  const c = L.cur; if (!c) return llmRenderEmpty();
+  $("#lc-head").innerHTML = `<div class="row"><span class="ctitle" title="Yeniden adlandırmak için tıkla">${esc(c.title)}</span>
+    <span class="spacer"></span>${S.machines.length > 1 ? `<span class="faint small">kayıt: ${esc(L.curPc)}</span>` : ""}</div>`;
+  $("#lc-head .ctitle").onclick = async () => {
+    const t = prompt("Sohbet adı", c.title);
+    if (!t || t === c.title) return;
+    try { await api(mach(L.curPc), `/api/llm/chats/${c.id}`, { method: "PATCH", json: { title: t } }); c.title = t; llmRenderConv(); llmLoadChats().then(llmRenderList); }
+    catch (e) { toast("Sohbet", e.message, "error"); }
+  };
+  llmFillSettings(c.settings || {});
+  $("#lc-log").firstElementChild.innerHTML = c.messages.map((m, i) => llmMsgHtml(m, i === c.messages.length - 1)).join("") || `<div class="pj-hint empty">Boş sohbet</div>`;
+  llmBindMsgActs();
+  const log = $("#lc-log"); log.scrollTop = log.scrollHeight;
+  llmRenderChatChrome();
+}
+
+function llmMsgHtml(m, last) {
+  if (m.role === "user") return `<div class="msg user" data-id="${esc(m.id)}">${esc(m.content)}</div>`;
+  const st = m.stats || {};
+  const meta = [m.model_name && esc(m.model_name), m.pc && esc(m.pc), st.tps && `${st.tps} t/s`, st.tokens && `${st.tokens} token`,
+    st.seconds && `${st.seconds} sn`, m.thinking && `düşünme: ${esc(m.thinking)}`, st.reasoning_cut && "düşünme bütçede kesildi",
+    m.stopped && "durduruldu", st.finish === "length" && "uzunluk sınırında kesildi"].filter(Boolean).join(" · ");
+  return `<div class="llm-msg" data-id="${esc(m.id)}">
+    ${m.reasoning ? `<details class="llm-think"><summary>Düşünme <span class="faint">(${m.reasoning.length.toLocaleString("tr")} karakter)</span></summary><div class="llm-think-t">${esc(m.reasoning)}</div></details>` : ""}
+    <div class="msg asst md">${md(m.content || "")}</div>
+    ${m.error ? `<div class="msg err">${esc(m.error)}</div>` : ""}
+    <div class="llm-meta faint small">${meta}<span class="spacer"></span>
+      <button class="ghost sm" data-ma="copy">Kopyala</button>${last ? `<button class="ghost sm" data-ma="regen">Yeniden üret</button>` : ""}</div>
+  </div>`;
+}
+
+function llmBindMsgActs() {
+  $$("#lc-log [data-ma]").forEach((b) => (b.onclick = async () => {
+    const id = b.closest(".llm-msg").dataset.id, m = L.cur.messages.find((x) => x.id === id);
+    if (b.dataset.ma === "copy") return copyText(m.content, b);
+    if (L.stream) return;
+    try { L.cur = await post(mach(L.curPc), `/api/llm/chats/${L.cur.id}/truncate`, { msg_id: id }); } catch (e) { return toast("Sohbet", e.message, "error"); }
+    llmRenderConv();
+    llmSend(true);
+  }));
+}
+
+async function llmSend(regen = false) {
+  const t = llmTargetInfo();
+  const text = regen === true ? "" : $("#lc-in").value.trim();
+  if (L.stream || (!text && regen !== true)) return;
+  if (!t?.healthy) return toast("Sohbet", t ? "Model hâlâ yükleniyor" : "Önce Modeller sekmesinden bir model başlat", "warn");
+  const store = L.cur ? mach(L.curPc) : llmSelf();
+  try {
+    if (!L.cur) { L.cur = await post(store, "/api/llm/chats", { settings: llmSettings() }); L.curPc = store.name; }
+  } catch (e) { return toast("Sohbet", e.message, "error"); }
+  const settings = llmSettings();
+  if (text) { L.cur.messages.push({ id: "tmp", role: "user", content: text }); $("#lc-in").value = ""; }
+  const reply = { id: "live", role: "assistant", content: "", reasoning: "", model: t.model_id, model_name: t.model_name, pc: t.pc, thinking: settings.thinking };
+  L.cur.messages.push(reply);
+  llmRenderConv();
+  const el = $('#lc-log .llm-msg[data-id="live"]');
+  el.innerHTML = `<details class="llm-think" open hidden><summary>Düşünüyor…</summary><div class="llm-think-t"></div></details>
+    <div class="msg asst md"><span class="faint">…</span></div><div class="llm-meta faint small"></div>`;
+  const thinkEl = $(".llm-think", el), thinkT = $(".llm-think-t", el), outEl = $(".msg.asst", el), metaEl = $(".llm-meta", el);
+  const log = $("#lc-log");
+  const stick = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+  let raf = 0;
+  const paint = () => {
+    raf = 0;
+    const atEnd = stick();
+    if (reply.reasoning) { thinkEl.hidden = false; thinkT.textContent = reply.reasoning; }
+    if (reply.content) { outEl.innerHTML = md(reply.content); if (thinkEl.open && !thinkEl.dataset.user) { thinkEl.open = false; $("summary", thinkEl).textContent = "Düşünme"; } }
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  };
+  thinkEl.ontoggle = () => (thinkEl.dataset.user = "1");
+  L.stream = new AbortController();
+  $("#lc-stop").hidden = false; $("#lc-send").hidden = true;
+  const t0 = Date.now();
+  let err = null;
+  try {
+    const res = await fetch(`${store.base}/api/llm/chats/${L.cur.id}/send`, {
+      method: "POST", signal: L.stream.signal,
+      headers: { Authorization: `Bearer ${S.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ content: text, target: { pc: t.pc, port: t.port, model_id: t.model_id }, settings }),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || res.statusText);
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const ev = JSON.parse(line);
+        if (ev.t === "r") reply.reasoning += ev.d;
+        else if (ev.t === "c") reply.content += ev.d;
+        else if (ev.t === "start") { if (ev.title) L.cur.title = ev.title; }
+        else if (ev.t === "error") err = ev.error;
+        else if (ev.t === "done") reply.stats = ev.stats;
+        if (!raf) raf = requestAnimationFrame(paint);
+        metaEl.textContent = `${((Date.now() - t0) / 1000).toFixed(0)} sn…`;
+      }
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") err = e.message;
+  } finally {
+    L.stream = null;
+    $("#lc-stop").hidden = true; $("#lc-send").hidden = false;
+  }
+  if (err) toast("Model", err, "error", mach(t.pc));
+  // the agent saved the real messages: reload them
+  try { L.cur = await api(store, `/api/llm/chats/${L.cur.id}`); } catch { /* keep the local copy */ }
+  llmRenderConv();
+  llmLoadChats().then(llmRenderList);
+}
