@@ -96,9 +96,46 @@ Bu iş `claude/llm-bolumu-780a2e` dalında (`feat/uzak-gelistirme` tabanlı). Ta
    duvarında 50052'yi yalnız 192.168.1.100'e açabilirsin; bunu ikiz yapmaz.
 7. Test kalıntıları: PC2'de `D:\dev\ikiz-test-llm` klasörü silinebilir.
 
-## Sonraki aşama için hazırlık (Claude ile konuşma)
+## Yerel modeller ve Claude birlikte
 
-- `ikiz/llm_chat.py` içindeki `complete(messages, pc, port, model, settings)` LAN'daki herhangi bir
-  llama-server'a akışlı istek atar. Bir MCP aracı (ör. "yerel modele sor") doğrudan bunu kullanabilir.
-- Mesajlarda `author` alanı var (`user`, `local`, ileride `claude`); böylece bir sohbette Claude ile yerel
-  model sırayla konuşabilir, panel de bunları ayrı gösterebilir.
+Claude çağrıları, paneli sunan PC'deki Claude Code ile yapılır (ikiz'in zaten bulduğu CLI). Her soru tek bir
+`claude -p` çağrısıdır: araç yok, MCP yok, kalıcı oturum yok, kısa bir sistem mesajı var. Her çağrı kullanıcının
+Claude kotasından harcar. Panel her Claude mesajının yanında tahmini API fiyatını gösterir; abonelik çağrı başına
+ücretlendirilmez. Panelde Claude modeli seçilebilir (varsayılan Sonnet; deneme için Haiku ucuzdur).
+
+**(a) Claude yerel modele iş verir (MCP araçları).** ikiz MCP sunucusunda dört yeni araç var:
+- `local_llm_status`: Hangi PC'de hangi model çalışıyor, hangi indirilmiş modeller başlatılabilir.
+- `local_llm_ask(prompt, model?, pc?, system?, thinking?, chat_id?, start_if_needed?, ...)`: Çalışan modele sorar,
+  cevabı döndürür. `chat_id` ile konuşma sürer. Her alışveriş panelin LLM sohbet geçmişine "Claude → …" başlığıyla
+  kaydedilir.
+- `local_llm_start(model, profile?, ctx?)` ve `local_llm_stop(pc)`.
+
+Model çalışmıyorsa `local_llm_ask` hata fırlatmaz. `ok: false` döner; yanında çalışanları, başlatılabilecekleri
+ve ne yapılabileceğini yazar. Claude ya kullanıcıya sorar ya da `start_if_needed=true` ile modeli başlatır.
+Araç açıklaması, kullanıcının kullandığı bir modeli sormadan durdurmamasını söyler. Bir PC'de zaten model
+çalışıyorsa `local_llm_start` o PC'de yeni model başlatmaz. Headless ikiz sohbetlerinin PC sınırlarına ve
+"modellere kapalı" PC'lere uyulur.
+
+**(b) Panel sohbetinde Claude'a danışma.** İki yol var:
+- **Claude'a sor** düğmesi: Kutudaki metni (boşsa "sohbeti değerlendir") Claude'a sorar. Claude sohbetin tamamını
+  görür ve cevabı sohbete "Claude" mesajı olarak eklenir. Yerel model sonraki mesajlarda bunu `[Claude]: …`
+  olarak görür.
+- **Ayarlar → Claude'a danışma: Model gerekince sorar:** Yerel modele `ask_claude` aracı verilir (llama.cpp
+  araç çağrısı). Model emin olmadığında ya da kullanıcı istediğinde soruyu kendisi Claude'a gönderir ve cevabı
+  kullanarak devam eder. Mesaj başına en çok 2 danışma yapılır. Danışmalar cevabın üstünde katlanabilir
+  "Claude'a danıştı: …" kutularında görünür.
+
+**(c) Claude ile tartışma.** Sohbet listesindeki **Claude ile tartışma** düğmesi bir form açar. Formda konu,
+tur sayısı (1–10; bir tur = iki tarafın birer mesajı), kimin başlayacağı, Claude modeli ve isteğe bağlı roller
+(ör. "kedileri savun") seçilir. Yerel modelin mesajları akışlı gelir, Claude'unkiler bütün halinde. **Durdur**
+istenen an keser. Her mesaj tamamlanınca kaydedilir ve tartışma geçmişte normal bir sohbet olarak durur.
+
+| Test (15 Kasım, Qwen3.6 PC1, Claude Haiku) | Sonuç |
+|---|---|
+| Claude'a sor | Claude, yerel modelin "en uzun nehir Fırat" hatasını düzeltti; yerel model sonraki mesajda bunu kabul etti |
+| Otomatik danışma | Model `ask_claude` aracını çağırdı, Claude'un cevabıyla yanıt verdi |
+| Tartışma (1 tur, roller verilerek) | İki mesaj akışlı geldi ve kaydedildi; 2 turluk denemede Durdur çalıştı |
+| MCP `local_llm_status` / `local_llm_ask` | Cevap geldi, `chat_id` ile ikinci soru önceki cevabı hatırladı; model yokken `ok:false` ve başlatılabilecek liste döndü |
+| MCP `start_if_needed` + `local_llm_stop` | Kapalı model 28 sn'de başlatılıp cevap alındı, sonra durduruldu |
+
+Bu turdaki tüm Claude testlerinin toplamı ~$0.002 (tahmini API fiyatı).

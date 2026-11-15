@@ -57,6 +57,23 @@ main:has(.llm-chat) { padding-bottom: 14px; }
 .llm-think summary { margin: 0; font-size: 12.5px; color: var(--muted); cursor: pointer; }
 .llm-think-t { white-space: pre-wrap; color: var(--faint); font-size: 12.5px; line-height: 1.5; max-height: 360px; overflow: auto; margin-top: 4px; }
 
+/* Claude in local-model chats: consults, "ask Claude", debates */
+.llm-side > input { width: 100%; }
+.llm-side > .row { gap: 6px; flex-wrap: wrap; }
+.llm-who { font-size: 12px; font-weight: 600; color: #e0896a; margin-bottom: 2px; }
+.llm-who.local { color: var(--info); }
+.llm-msg.claude .msg.asst { border-left: 3px solid #d9775799; padding: 2px 0 2px 12px; }
+.llm-to { font-size: 11px; font-weight: 600; color: #e0896a; margin-bottom: 2px; }
+.llm-topic { margin: 14px 0; padding: 9px 13px; border-radius: 10px; background: var(--panel-2); border: 1px dashed var(--line);
+  white-space: pre-wrap; color: var(--muted); font-size: 13px; }
+.llm-consult { margin: 4px 0 8px; border-left: 2px solid #d9775766; padding-left: 10px; }
+.llm-consult summary { margin: 0; font-size: 12.5px; color: #e0896a; cursor: pointer; }
+.llm-consult .md { font-size: 13px; margin-top: 4px; }
+.llm-debate-form { display: flex; flex-direction: column; gap: 10px; max-width: 720px; margin: 10px auto; }
+.llm-debate-form label.small { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+.llm-debate-form label.inline { flex-direction: row; align-items: center; }
+.llm-debate-form .row { gap: 10px; flex-wrap: wrap; }
+
 @media (max-width: 1100px) {
   .llm-prof { grid-template-columns: 1fr 1fr; }
   .llm-acts { justify-content: flex-start; }

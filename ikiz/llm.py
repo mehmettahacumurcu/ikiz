@@ -482,7 +482,7 @@ def status():
         warn = ("Windows Akıllı Uygulama Denetimi değerlendirme modunda; ileride kendiliğinden açılıp llama.cpp'yi "
                 "engelleyebilir. " + SAC_HOWTO)
     return {
-        "pc": CFG["name"],
+        "pc": CFG["name"], "models_allowed": bool(CFG.get("models_allowed", True)),
         "engine": {"installed": bool(server_exe()), "dir": str(llama_dir()), "version": engine_version(),
                    "has_rpc": bool(rpc_exe()), "blocked": SAC_TEXT if blocked else None, "sac": sac,
                    "sac_warning": warn},

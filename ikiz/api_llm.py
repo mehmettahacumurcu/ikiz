@@ -176,14 +176,46 @@ async def chat_truncate(cid: str, body: dict):
     return llm_chat.truncate(cid, body["msg_id"])
 
 
-@router.post("/chats/{cid}/send")
-async def chat_send(cid: str, body: dict):
-    """Streams NDJSON events: start, r (reasoning delta), c (content delta), done / error."""
-    llm_chat.get(cid)  # 404 before the stream starts
-
+def _ndjson(agen):
     async def gen():
-        async for ev in llm_chat.send(cid, body.get("content", ""), body.get("target") or {}, body.get("settings")):
-            yield json.dumps(ev, ensure_ascii=False) + "\n"
+        try:
+            async for ev in agen:
+                yield json.dumps(ev, ensure_ascii=False) + "\n"
+        except (ValueError, LookupError, OSError, RuntimeError) as e:  # after the 200 went out: report in-band
+            yield json.dumps({"t": "error", "error": str(e)}, ensure_ascii=False) + "\n"
 
     return StreamingResponse(gen(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache",
                                                                               "X-Accel-Buffering": "no"})
+
+
+@router.post("/chats/{cid}/send")
+async def chat_send(cid: str, body: dict):
+    """Streams NDJSON events: start, r (reasoning delta), c (content delta), consult / claude (the model asked
+    Claude), done / error."""
+    llm_chat.get(cid)  # 404 before the stream starts
+    return _ndjson(llm_chat.send(cid, body.get("content", ""), body.get("target") or {}, body.get("settings")))
+
+
+@router.post("/chats/{cid}/claude")
+async def chat_claude(cid: str, body: dict):
+    """The user asks Claude inside a local-model chat (Claude sees the conversation)."""
+    llm_chat.get(cid)
+    return _ndjson(llm_chat.ask_claude_in_chat(cid, (body.get("question") or "").strip(), body.get("claude_model")))
+
+
+@router.post("/chats/{cid}/debate")
+async def chat_debate(cid: str, body: dict):
+    """Claude and a local model talk in turns; events: turn {who, round}, r / c deltas, done, end. Stop = abort."""
+    llm_chat.get(cid)
+    if not (body.get("topic") or "").strip():
+        raise ValueError("Tartışma konusu boş")
+    return _ndjson(llm_chat.debate(cid, body["topic"], body.get("target") or {}, body.get("rounds", 3),
+                                   body.get("first", "local"), body.get("claude_model") or "sonnet",
+                                   body.get("local_role", ""), body.get("claude_role", ""), body.get("settings")))
+
+
+@router.get("/claude")
+async def claude_info():
+    from . import llm_claude
+    ok, why = await asyncio.to_thread(llm_claude.available)
+    return {"available": ok, "reason": why, "models": await asyncio.to_thread(llm_claude.models) if ok else []}
