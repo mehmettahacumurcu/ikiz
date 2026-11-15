@@ -156,33 +156,9 @@ satırına çeviriyor. Bunun nedenleri:
 
 ## Canlı sisteme taşıma
 
-Bu iş `claude/llm-bolumu-780a2e` dalında (`feat/uzak-gelistirme` tabanlı). Taşımak senin kararın:
-
-1. **PC1** (`C:\ikiz`, git): dalı birleştir (`git merge claude/llm-bolumu-780a2e`), sonra ajanı yeniden başlat
-   (`POST /api/restart`; ikiz bunu kendisi yapar, çalışan iş varsa önce uyarır). Yeni bağımlılık yok.
-2. **PC2** (`D:\dev\ikiz`, git yok): `ikiz` klasörünün tamamını PC1'den kopyala (Dosyalar sayfası ya da
-   `send_file`), sonra PC2 ajanını yeniden başlat.
-3. Portlar değişmedi: model sunucusu 8080, GPU paylaşımı 50052. İki PC'nin güvenlik duvarında bu portlar
-   zaten açık (`ikiz` kuralı).
-4. `C:\llm\llm-baslat.ps1` (llama-server router) da 8080 portunu kullanır. İkisini aynı anda çalıştırma;
-   panel bu durumu "ikiz dışında bir llama-server çalışıyor" diye gösterir.
-5. Windows Akıllı Uygulama Denetimi 15 Kasım'da PC1'de llama.cpp'yi engelledi; kullanıcı ayarı kapattı ve
-   şu an iki PC'de de kapalı. LAPTOP gibi yeni bir PC'de açıksa Kurulum sekmesi uyarır.
-6. GPU paylaşımı (`ggml-rpc-server`):
-   - Artık `0.0.0.0` yerine PC'nin LAN IP'sine bağlanıyor; modeli çalıştıran PC tam o adrese bağlanıyor.
-   - Model durunca, başlatma hata verince ya da llama-server çökünce kendiliğinden kapanıyor.
-   - İstersen güvenlik duvarında 50052'yi yalnız 192.168.1.100'e açabilirsin; bunu ikiz yapmaz.
-   ikiz'in başlattığı llama-server'lar artık bir API anahtarı istiyor (`/health` hariç):
-   - Anahtar ikiz token'ından türetiliyor ve `logs\llm-api-key.txt` dosyasında duruyor.
-   - ikiz'in açtığı sohbet uygulamalarına anahtar kendiliğinden veriliyor.
-   - Kullanıcının kendi `C:\llm\apps` ayarları ikiz'in sunucusuna bağlanmak isterse bu anahtarı kullanmalı. Kendi
-     `llm-baslat.ps1` router'ı etkilenmez.
-7. Canlıya geçince her PC'de LLM → Kurulum → "Hepsini kur" bir kez çalıştırılmalı: araçlar `C:\ikiz\tools`
-   (PC2'de `D:\dev\ikiz\tools`) içine gelir. PC1'de bu işlem `C:\llm` kopyalarından, PC2'de PC1'den yapılır;
-   internetten bir şey inmez. Bu yapılana kadar ikiz eski `<sürücü>:\llm\llama` kurulumunu kullanmaya devam eder.
-8. Test kalıntıları:
-   - PC2'de `D:\dev\ikiz-test-llm` (araçlarla birlikte ~1.6 GB) silinebilir.
-   - PC1'de bu çalışma ağacının `tools` klasöründe (~1.8 GB) test araçları var; çalışma ağacıyla birlikte silinir.
+Ses köprüsü ile birlikte tek bir taşıma olarak yapılır; bütün adımlar, kararlar, geri dönüş ve LLM'e özgü notlar
+(API anahtarı, 8080'deki `llm-baslat.ps1`, GPU paylaşımının LAN IP'ye bağlanması, Akıllı Uygulama Denetimi,
+"Hepsini kur", test kalıntıları) `docs/canliya-tasima.md` dosyasında.
 
 ## Yerel modeller ve Claude birlikte
 

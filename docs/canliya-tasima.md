@@ -9,7 +9,7 @@ taşımayı anlatır. Taşımayı kullanıcı onaylar ve yapar. Betik hazır ama
 |---|---|
 | Taban | `feat/uzak-gelistirme` @ `4bd8d7a` (şu an iki PC'de de çalışan kod) |
 | Ses | `claude/ses-mikrofon-2fc62a` (son birleştirilen: `06974b9`, inceleme düzeltmeleri): iki yönlü ses köprüsü (README → "Ses köprüsü"). Yeni ses kodu eski bir alıcıya mikrofon göndermez, yalnız ses akışı gider. |
-| LLM | `claude/llm-bolumu-780a2e` (son birleştirilen commit dalın günlüğünde): LLM sekmesi, harness'ler, yerel LLM ↔ Claude (`docs/llm.md`) |
+| LLM | `claude/llm-bolumu-780a2e` (son birleştirilen: `24af952`, inceleme düzeltmeleri + Qwen3.8 256k profili): LLM sekmesi, harness'ler, yerel LLM ↔ Claude (`docs/llm.md`) |
 | Hedef | `claude/entegrasyon-aab770` dalının ucu; `feat/uzak-gelistirme`'nin doğrudan devamı, yani PC1'de fast-forward |
 
 Taşıma anındaki hedef commit her zaman şu komutla alınır (aşağıda `$H`):
@@ -49,8 +49,10 @@ yapılır; betik ikisini birlikte yapar.
 4. **PC2'de sanal mikrofon:** Şimdilik SteelSeries Sonar'ın "Microphone" kanalı yetiyor; sürücü kurmak gerekmiyor.
    İstenirse panelden tek tuşla VB-CABLE kurulabilir (yönetici izni ister).
 5. **Araçlar (`tools\`):** Taşımadan sonra LLM → Kurulum → "Hepsini kur" (PC1 ~1.8 GB, `C:\llm` kopyalarından;
-   PC2 ~1.6 GB, PC1'den LAN ile). İnternetten bir şey inmez. Yapılmazsa ikiz eski `<sürücü>:\llm\llama`
-   kurulumunu kullanmaya devam eder; harness'ler (opencode, Goose, pi, Hermes) ise kurulana kadar açılmaz.
+   PC2 ~1.6 GB, PC1'den LAN ile). Her kopya `ikiz/tools_hashes.json` ile doğrulanır. Yalnız Hermes her PC'de
+   PyPI'dan hash'li olarak kurulur; yerel ya da LAN kopyası hash'i tutmayan bir araç da resmi kaynaktan iner.
+   Yapılmazsa ikiz eski `<sürücü>:\llm\llama` kurulumunu kullanmaya devam eder; harness'ler (opencode, Goose, pi,
+   Hermes) ise kurulana kadar açılmaz.
 6. **PC2 formatı:** Taşımayı formattan **önce** yapmayı öneririm. O zaman `D:\dev\ikiz` güncel bir git klonu
    olur ve format sonrası yalnızca `kur.ps1` çalıştırmak yeter (aşağıda "PC2 formatından sonra").
 
@@ -74,6 +76,25 @@ yapılır; betik ikisini birlikte yapar.
     %180–200 olmalı (kullanıcı istedi; test ajanındaki değer taşınmaz).
 - **Portlar ve güvenlik duvarı:** Değişmedi. Açık portlar: 7777 (panel), 7778 (ses), 8080 (llama-server),
   50052 (GPU RPC), 7779/udp (keşif). `ikiz` ve `ikiz-kesif` kuralları iki PC'de de var.
+
+### LLM'e özgü notlar (eskiden `docs/llm.md` → "Canlı sisteme taşıma")
+
+- **llama-server API anahtarı:** ikiz'in başlattığı llama-server'lar artık bir API anahtarı istiyor (`/health` hariç).
+  - Anahtar ikiz token'ından türetiliyor ve `<ikiz>\logs\llm-api-key.txt` dosyasında duruyor. Komut satırında
+    görünmüyor (`--api-key-file`).
+  - ikiz'in açtığı sohbet uygulamalarına (`tools\` içindeki opencode, Goose, pi, Hermes) anahtar kendiliğinden
+    veriliyor.
+  - Kullanıcının kendi `C:\llm\apps` ayarları (opencode, Goose) ikiz'in başlattığı sunucuya bağlanacaksa bu
+    anahtarı kullanmalı.
+- **`C:\llm\llm-baslat.ps1`:** Kullanıcının kendi llama-server router'ı etkilenmez. Ama o da 8080'i kullanır;
+  ikisi birlikte çalışmamalı. Panel bu durumu "ikiz dışında bir llama-server çalışıyor" diye gösterir.
+- **GPU paylaşımı (`ggml-rpc-server`):**
+  - Artık `0.0.0.0` yerine PC'nin LAN IP'sine bağlanıyor.
+  - Model durunca, başlatma hata verince ya da llama-server çökünce kendiliğinden kapanıyor.
+  - İstenirse güvenlik duvarında 50052 yalnız 192.168.1.100'e açılabilir. Bunu ikiz yapmaz; kullanıcının kararı.
+- **Windows Akıllı Uygulama Denetimi:** 15 Kasım'da PC1'de llama.cpp'yi engelledi. Kullanıcı kapattı, şu an iki
+  PC'de de kapalı. Açık olan bir PC'de (ör. format sonrası PC2, LAPTOP) Kurulum sekmesi uyarır.
+- **Sohbet geçmişi:** Paneli sunan PC'nin ikiz klasöründe, `llm-chats\<id>.json` içinde durur (git'e girmez).
 
 ## Ön koşullar (taşıma günü)
 
@@ -171,7 +192,7 @@ powershell -ExecutionPolicy Bypass -File C:\ikiz-tasima\scripts\canliya-tasi.ps1
 
 Bu adım Claude'a ikiz MCP'si üzerinden yaptırılacaksa `-Bekci` eklenmeli.
 
-`feat/uzak-gelistirme` fast-forward ile `$H`'ye ilerler. Paneli yenile: index'te `?v=20` olmalı.
+`feat/uzak-gelistirme` fast-forward ile `$H`'ye ilerler. Paneli yenile: index'te `?v=21` olmalı.
 
 ### 5. Taşıma sonrası kontrol listesi (kullanıcının elle testleri, en sonda)
 
@@ -189,6 +210,8 @@ Bu adım Claude'a ikiz MCP'si üzerinden yaptırılacaksa `-Bekci` eklenmeli.
       kendiliğinden açılıp kapanmalı.
 - [ ] Ses köprüsü açıkken bir model cevap üretsin; seste cızırtı olmamalı (ses motoru ayrı süreçte).
 - [ ] Sohbet: "Claude'a sor" düğmesi ve MCP `local_llm_status` aracı.
+- [ ] Model çalışırken `logs\llm-api-key.txt` oluşmuş; ikiz'den açılan bir sohbet uygulaması (ör. opencode) modele
+      bağlanıyor. Kendi `C:\llm\apps` kurulumun ikiz'in sunucusuna bağlanacaksa bu anahtarı ver.
 - [ ] PC'yi yeniden başlatınca ajan Başlangıç kısayoluyla açılıyor (kısayol değişmedi).
 
 ## Geri dönüş
