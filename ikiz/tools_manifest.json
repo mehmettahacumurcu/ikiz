@@ -20,6 +20,16 @@
       ],
       "note": "NVIDIA sürücüsü R580 ya da yenisi gerekir (PC1 621, PC2 610). RPC için tüm PC'lerde aynı sürüm. CUDA 13.4 ve 12.4 paketleri kabul edilir."
     },
+    "llama-inkling": {
+      "name": "llama.cpp (Inkling 2 için)", "kind": "engine", "version": "b12617", "check": "llama-server.exe",
+      "zip": [
+        {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12617/llama-b12617-bin-win-cuda-13.5-x64.zip",
+         "size": 225623226, "sha256": "852a989cf31f19976a21bae11578f3e6621a287d9e0dea18fd50f9929aece05a"},
+        {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b12617/cudart-llama-bin-win-cuda-13.5-x64.zip",
+         "size": 426314199, "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"}
+      ],
+      "note": "Yalnızca Inkling 2 Mini kullanır (inkling2_loop mimarisi b12600'de geldi). Diğer modeller 'llama' (b12032) ile çalışır; ikisi ayrı klasörde."
+    },
     "opencode": {
       "name": "opencode", "kind": "harness", "version": "1.19.5", "check": "opencode.exe",
       "local": ["{drive}\\llm\\apps\\opencode-cli"],

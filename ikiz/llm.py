@@ -65,12 +65,24 @@ def home():
     return Path(best) / "llm"
 
 
-def llama_dir():
-    """tools/llama (pinned, installed by toolbox) first; then an explicit llm.llama_dir; then <home>/llama."""
+ENGINE = "llama"  # toolbox id of the llama.cpp every catalog model uses unless it names its own
+
+
+def engine_of(m, p=None):
+    """The llama.cpp build a model runs on: a profile's or model's "engine" (a toolbox id such as "llama-inkling",
+    pinned separately for one new architecture), else the common one. Other models are not affected by it."""
+    return (p or {}).get("engine") or (m or {}).get("engine") or ENGINE
+
+
+def llama_dir(engine=ENGINE):
+    """tools/llama (pinned, installed by toolbox) first; then an explicit llm.llama_dir; then <home>/llama.
+    A separate engine is only ever its own pinned tools/<engine>."""
     from . import toolbox
-    p = toolbox.path_of("llama")
+    p = toolbox.path_of(engine)
     if p:
         return p.parent
+    if engine != ENGINE:
+        return toolbox.tool_dir(engine) / ".not-installed"
     if CFG["llm"].get("llama_dir"):
         return Path(CFG["llm"]["llama_dir"])
     for d in (home() / "llama", TOOLS_DIR / "llama"):
@@ -79,16 +91,16 @@ def llama_dir():
     return home() / "llama"
 
 
-def _exe(*names):
+def _exe(*names, engine=ENGINE):
     for n in names:
-        p = llama_dir() / f"{n}.exe"
+        p = llama_dir(engine) / f"{n}.exe"
         if p.exists():
             return p
     return None
 
 
-def server_exe():
-    return _exe("llama-server")
+def server_exe(engine=ENGINE):
+    return _exe("llama-server", engine=engine)
 
 
 def rpc_exe():
@@ -103,8 +115,8 @@ SAC_TEXT = ("Windows Akıllı Uygulama Denetimi (Smart App Control) llama.cpp'yi
             "bu PC'de llama.cpp çalışmaz (kapatınca Windows sıfırlanmadan geri açılamaz).")
 
 
-def engine_version():
-    exe = server_exe()
+def engine_version(engine=ENGINE):
+    exe = server_exe(engine)
     if not exe:
         return None
     key = (str(exe), exe.stat().st_mtime)
@@ -260,7 +272,9 @@ def profile_of(m, profile_id):
 
 def ctx_choices(m, p):
     top = min(p.get("ctx_max") or 0, m.get("ctx_train") or 10**9)
-    return [c for c in CTX_STEPS if c <= top] or [top]
+    out = [c for c in CTX_STEPS if c <= top]
+    # a profile whose largest context is not a power of two (Inkling on PC2: 400k) offers that one too
+    return out + [top] if top and top not in out and p.get("ctx_max") == top else out or [top]
 
 
 # ---- processes ------------------------------------------------------------
@@ -442,7 +456,7 @@ def _args_for(m, p, ctx, path, rpc_hosts, thinking=None):
     opts.update(m.get("server_args") or {})
     opts.update(tier.get("args") or {})
     opts.update(thinking_args(m, thinking))
-    args = [str(server_exe()), "-m", path, "--host", "0.0.0.0", "--port", str(CFG["llm"]["server_port"]),
+    args = [str(server_exe(engine_of(m, p))), "-m", path, "--host", "0.0.0.0", "--port", str(CFG["llm"]["server_port"]),
             "-c", str(ctx), "--alias", m["id"], "--jinja", "--api-key-file", str(_api_key_file())]
     if rpc_hosts:
         args += ["--rpc", ",".join(rpc_hosts)]
@@ -456,13 +470,19 @@ def _args_for(m, p, ctx, path, rpc_hosts, thinking=None):
 def check_start(model_id, profile_id, ctx):
     """Everything start_server checks before spawning: run it before asking other PCs to lend their GPU.
     Returns (model, profile, ctx, model path)."""
-    exe = server_exe()
-    if not exe:
-        raise FileNotFoundError("llama-server.exe yok: önce bu PC'ye llama.cpp kur")
-    if engine_version() == BLOCKED:
-        raise PermissionError(SAC_TEXT)
     m = find_model(model_id)
     p = profile_of(m, profile_id)
+    engine = engine_of(m, p)
+    exe = server_exe(engine)
+    if not exe and engine != ENGINE:
+        from . import toolbox
+        t = toolbox.tool(engine)
+        raise FileNotFoundError(f"{m['name']} kendi llama.cpp sürümüyle çalışır ({t['version']}): Kurulum sekmesinde "
+                                f"'{t['name']}' aracını kur")
+    if not exe:
+        raise FileNotFoundError("llama-server.exe yok: önce bu PC'ye llama.cpp kur")
+    if engine_version(engine) == BLOCKED:
+        raise PermissionError(SAC_TEXT)
     if p["host"].lower() != CFG["name"].lower():
         raise ValueError(f"Bu profil {p['host']} üzerinde çalışır, {CFG['name']} değil")
     if _alive("rpc"):
@@ -486,7 +506,7 @@ def start_server(model_id, profile_id, ctx, rpc_hosts=(), rpc_peers=(), thinking
     args = _args_for(m, p, ctx, path, rpc_hosts, thinking)
     # log_requests: llm_proxy keeps the full requests of this model (can be switched while it runs)
     _spawn("server", args, model_id=m["id"], model_name=m["name"], profile=p["id"], profile_label=p.get("label"),
-           ctx=ctx, rpc=list(rpc_peers), thinking=thinking, log_requests=bool(log_requests))
+           ctx=ctx, rpc=list(rpc_peers), thinking=thinking, log_requests=bool(log_requests), engine=engine_of(m, p))
     CFG["llm"]["last"] = {"model": m["id"], "profile": p["id"], "ctx": ctx, "thinking": thinking}
     save(CFG)
     bus.emit("llm", f"Model yükleniyor: {m['name']}", f"{p.get('label', p['id'])} · {ctx // 1024}k context")
@@ -499,7 +519,7 @@ def server_info():
     code, _ = _probe(f"http://127.0.0.1:{CFG['llm']['server_port']}/health") if running else (None, None)
     info = {"running": running, "healthy": code == 200, "port": CFG["llm"]["server_port"]}
     for k in ("model_id", "model_name", "profile", "profile_label", "ctx", "rpc", "started", "exit_code", "thinking",
-              "log_requests"):
+              "log_requests", "engine"):
         if k in e:
             info[k] = e[k]
     if not running and e.get("exit_code") is not None:

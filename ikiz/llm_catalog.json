@@ -15,6 +15,11 @@
     "  GPU/RAM over llama.cpp RPC (their rpc-server exposes RPC0 = GPU, RPC1 = CPU/RAM; avoid RPC1, it is slow).",
     "profiles[].tiers: llama-server options (long option names without --, as in models.ini) for contexts up to",
     "  tiers[].max; the smallest tier that fits the chosen context is used. {} = let llama.cpp --fit decide.",
+    "engine = toolbox id of the llama.cpp build the model needs (default: llama). A newer architecture gets its own pinned build",
+    "  (e.g. llama-inkling) so the other models keep theirs; a profile may name its own engine too.",
+    "thinking.levels = the model's own level list for the panel (replaces the common off/low/medium/high).",
+    "profiles[].experimental = why the profile is not trusted yet (panel shows a 'deneysel' chip); profiles[].note = one line",
+    "  under the profile; a ctx_max that is not a power of two (e.g. 409600) is offered as a choice too.",
     "speed/notes: measured on these PCs (C:\\llm\\bench\\sonuclar.md, 2026-11-02) unless marked 'tahmini'.",
     "Model list from the 2026-11-15 research report (Fable 5.2); sizes checked against the Hugging Face API."
   ],
@@ -362,6 +367,38 @@
       ]
     },
 
+    {
+      "id": "inkling-2-mini",
+      "name": "Inkling 2 Mini 26B-A3.4B",
+      "family": "Inkling 2", "arch": "MoE 26B, 3.4B aktif (6-17. katmanlar 3 kez döner)", "quant": "Q6_K", "size_gb": 23.0,
+      "tags": ["genel", "thinking", "uzun context"], "abliterated": false,
+      "repo": "bartowski/thinkingmachines_Inkling-2-Mini-GGUF", "rev": "76d57028717ed7c63f5e90de75234cae0bc9b360",
+      "engine": "llama-inkling",
+      "files": [{"path": "thinkingmachines_Inkling-2-Mini-Q6_K.gguf", "sha256": "bd15982119c84dfa68ed6410267ecb3cdaa06d4600de8082dd6c20566ab0049c", "size": 24699073600}],
+      "ctx_train": 1048576,
+      "thinking": {"type": "effort", "kwarg": "reasoning_effort",
+        "map": {"off": "none", "minimal": "minimal", "low": "low", "medium": "medium", "high": "high", "max": "max"},
+        "levels": [{"id": "off", "label": "En az (none)"}, {"id": "minimal", "label": "Çok az"}, {"id": "low", "label": "Düşük"},
+                   {"id": "medium", "label": "Orta"}, {"id": "high", "label": "Yüksek"}, {"id": "max", "label": "En yüksek"}],
+        "default": "high"},
+      "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
+      "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
+      "notes": "Thinking Machines Lab, Apache 2.0. Kendi llama.cpp sürümüyle çalışır (llama-inkling, b12617). En az düşünme (none) bile düşünmeyi tamamen kapatmaz.",
+      "profiles": [
+        {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
+         "speed": "ölçülecek",
+         "note": "Döngü katmanlarının (6-17) uzmanları GPU'da, diğerleri RAM'de: döngü uzmanları CPU'dayken llama.cpp yanlış hesaplıyor (llama.cpp #32710).",
+         "tiers": [{"max": 65536, "args": {"fit": "off", "load-mode": "none", "n-gpu-layers": 99, "ubatch-size": 64, "cache-type-k": "q8_0", "cache-type-v": "q8_0",
+                    "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}},
+                   {"max": 131072, "args": {"fit": "off", "load-mode": "none", "n-gpu-layers": 99, "ubatch-size": 32, "cache-type-k": "q4_0", "cache-type-v": "q4_0",
+                    "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}}]},
+        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
+         "speed": "ölçülecek",
+         "note": "Tüm uzmanlar RAM'de ve CPU'da hesaplanıyor (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV.",
+         "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16,
+                    "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
+      ]
+    },
     {
       "id": "qwen3.6-35b-a3b-heretic",
       "name": "Qwen3.6 35B-A3B Heretic (MTP)",

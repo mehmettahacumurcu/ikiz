@@ -155,7 +155,7 @@ function llmRenderRunning() {
 }
 
 /* ---------- Kurulum ---------- */
-const TOOL_ORDER = ["llama", "opencode", "goose", "pi", "hermes", "node", "uv"];
+const TOOL_ORDER = ["llama", "llama-inkling", "opencode", "goose", "pi", "hermes", "node", "uv"];
 
 function llmToolRow(pc, t) {
   const j = t.job || {};
@@ -461,6 +461,7 @@ function llmPickDir(pc, current) {
 function llmThinkOptions(x) {
   const kind = x?.thinking?.type || "none";
   if (kind === "none") return [];
+  if (x.thinking.levels) return x.thinking.levels; // the model's own scale (e.g. Inkling: none … max)
   let lv = thinkLevels();
   if ((kind === "effort" || kind === "system") && !x.thinking.map?.off && !x.thinking.off) lv = lv.filter((l) => l.id !== "off");
   return lv;
@@ -469,6 +470,7 @@ function llmThinkOptions(x) {
 function llmCtxChoices(x, p) {
   const top = Math.min(p.ctx_max || 0, x.ctx_train || 1e9);
   const steps = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576].filter((c) => c <= top);
+  if (top && !steps.includes(top) && p.ctx_max === top) steps.push(top); // e.g. 400k on PC2 (Inkling)
   return steps.length ? steps : [top];
 }
 
@@ -526,8 +528,9 @@ function llmProfileRow(x, p) {
     acts = x.custom ? "" : `<button class="sm" data-do="download" data-id="${esc(x.id)}" data-p="${esc(p.id)}">${part}</button>`;
   }
   return `<div class="llm-prof">
-    <div class="llm-where">${where}<span class="small">${esc(p.label || p.id)}</span></div>
+    <div class="llm-where">${where}<span class="small">${esc(p.label || p.id)}</span>${p.experimental ? `<span class="chip warn" title="${esc(p.experimental)}">deneysel</span>` : ""}</div>
     <div class="small muted">${kctx(ctxs[0])}–${kctx(ctxs[ctxs.length - 1])} context${p.speed ? ` · ${esc(p.speed)}` : ""}</div>
+    ${p.note ? `<div class="small faint">${esc(p.note)}</div>` : ""}
     <div class="llm-state">${state}</div>
     <div class="llm-acts">${acts}${s.loc?.state === "ready" && !s.running && !x.custom ? `<button class="ghost sm" title="${esc(p.host)}'den sil" data-do="delete" data-id="${esc(x.id)}" data-p="${esc(p.id)}">Sil</button>` : ""}</div>
   </div>`;
@@ -723,10 +726,7 @@ function llmRenderChatChrome() {
   if (t) ms.value = `${t.pc}|${t.model_id}`;
   const x = t && llmModel(t.model_id);
   // thinking levels the model's mechanism supports
-  const kind = x?.thinking?.type || "none";
-  let lv = thinkLevels();
-  if (kind === "none") lv = [];
-  if ((kind === "effort" || kind === "system") && !x.thinking.map?.off && !x.thinking.off) lv = lv.filter((l) => l.id !== "off");
+  const lv = llmThinkOptions(x);
   const th = $("#lc-think");
   const thH = lv.length ? lv.map((l) => `<option value="${l.id}">Düşünme: ${esc(l.label)}</option>`).join("") : `<option value="">Düşünme yok</option>`;
   if (th.dataset.h !== thH) {
