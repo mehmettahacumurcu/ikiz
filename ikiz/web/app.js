@@ -209,6 +209,7 @@ async function pollView() {
   if (v === "klavye") { await eachMachine(async (m) => (S.deskflow[m.name] = await api(m, "/api/deskflow"))); renderKlavye(); }
   if (v === "ses") { await eachMachine(async (m) => (S.audio[m.name] = await api(m, "/api/audio"))); renderSes(); }
   if (v === "llm") { await eachMachine(async (m) => (S.llm[m.name] = await api(m, "/api/llm"))); updateLlm(); }
+  if (v === "kariyer") await updateKariyer(); // kariyer.js
   if (v === "dosyalar") { await eachMachine(async (m) => (S.transfers[m.name] = await api(m, "/api/files/transfers"))); renderTransfers(); }
   if (v === "kurulum") await refreshSetupUrl();
 }
@@ -218,7 +219,7 @@ const VIEWS = {
   genel: ["Genel bakış", renderGenel], projeler: ["Projeler", mountProjeler], claude: ["Claude oturumları", renderClaude],
   dosyalar: ["Dosyalar", mountFiles], terminal: ["Terminal", mountTerminal],
   klavye: ["Klavye / Mouse (Deskflow)", renderKlavye], ses: ["Ses paylaşımı", renderSes],
-  llm: ["LLM", mountLlm], bildirimler: ["Bildirimler", renderEvents], kurulum: ["Kurulum", mountSetup],
+  llm: ["LLM", mountLlm], kariyer: ["Kariyer", mountKariyer], bildirimler: ["Bildirimler", renderEvents], kurulum: ["Kurulum", mountSetup],
 };
 // views kept in the code but switched off for now (their menu link is hidden in index.html too)
 const HIDDEN_VIEWS = new Set(["projeler"]);
