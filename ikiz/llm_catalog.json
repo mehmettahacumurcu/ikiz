@@ -386,14 +386,15 @@
       "notes": "Thinking Machines Lab, Apache 2.0. Kendi llama.cpp sürümüyle çalışır (llama-inkling, b12617). En az düşünme (none) bile düşünmeyi tamamen kapatmaz.",
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
-         "speed": "ölçülecek",
+         "speed": "ölçüldü: üretim ~35 t/s (128k dolu: 27 t/s), prompt 130-180 t/s; 126k iğne testi geçti",
          "note": "Döngü katmanlarının (6-17) uzmanları GPU'da, diğerleri RAM'de: döngü uzmanları CPU'dayken llama.cpp yanlış hesaplıyor (llama.cpp #32710).",
          "tiers": [{"max": 65536, "args": {"fit": "off", "load-mode": "none", "n-gpu-layers": 99, "ubatch-size": 64, "cache-type-k": "q8_0", "cache-type-v": "q8_0",
                     "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}},
                    {"max": 131072, "args": {"fit": "off", "load-mode": "none", "n-gpu-layers": 99, "ubatch-size": 32, "cache-type-k": "q4_0", "cache-type-v": "q4_0",
                     "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}}]},
         {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
-         "speed": "ölçülecek",
+         "speed": "ölçülmedi",
+         "experimental": "PC2'de henüz test edilmedi: test sırasında PC2'nin RAM'i doluydu (uzmanlar ~23 GB RAM ister). --no-op-offload ile döngü uzmanlarının doğru hesaplandığı ve 400k bellek hesabı doğrulanmadı.",
          "note": "Tüm uzmanlar RAM'de ve CPU'da hesaplanıyor (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV.",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16,
                     "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
