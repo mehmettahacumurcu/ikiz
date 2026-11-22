@@ -91,6 +91,20 @@ def _python():
     return str(con if con.is_file() else exe)
 
 
+def _kariyer(base):
+    """The career assistant's MCP server (C:\\kariyer-asistani, same folder the Kariyer tab uses), added to every
+    harness as "kariyer" when it is installed: (command, env) or None, and then the harness opens as before.
+    KARIYER_YEREL_URL: its ready-made tools use the harness's own model when its settings say llm.saglayici=yerel."""
+    try:
+        from . import kariyer
+        py, server = kariyer._python(), kariyer.repo() / "mcp" / "sunucu.py"
+    except Exception:  # not installed (no venv) or anything unexpected: never block a harness
+        return None
+    if not server.is_file():
+        return None
+    return [str(py), str(server)], {"KARIYER_YEREL_URL": base, "PYTHONIOENCODING": "utf-8"}
+
+
 def _mcp_env():
     # the token stays in config.json: mcp_local.py reads it from there (it must not show up on command lines)
     return {"IKIZ_CONFIG_FILE": str(CONFIG_PATH), "IKIZ_CLAUDE_MODEL": CFG["llm"].get("claude_model") or "sonnet",
@@ -203,6 +217,9 @@ def _opencode(m, base, ctx, session):
                                 "environment": _mcp_env()}},
         "share": "disabled", "autoupdate": False,
     }
+    k = _kariyer(base)
+    if k:
+        cfg["mcp"]["kariyer"] = {"type": "local", "command": k[0], "enabled": True, "environment": k[1]}
     path = home / "config" / "opencode" / "opencode.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -235,6 +252,10 @@ def _goose(m, base, ctx, session):
         args += ["--with-builtin", "developer"]
     if "ikiz-claude" not in have:
         args += ["--with-extension", f'ikiz-claude:{ext} "{_python()}" "{MCP_LOCAL}"']
+    k = _kariyer(base)
+    if k and "kariyer" not in have:
+        kenv = " ".join(f"{a}={b}" for a, b in k[1].items() if a != "PYTHONIOENCODING")
+        args += ["--with-extension", f'kariyer:{kenv} "{k[0][0]}" "{k[0][1]}"']
     if session:
         args += ["--resume", "--history", "--session-id", session]  # --history: show the earlier messages too
     return args, {"OPENAI_HOST": base, "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": llm.api_key(),
@@ -253,6 +274,10 @@ def _pi(m, base, ctx, session):
     (home / "models.json").write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding="utf-8")
     mcp = {"mcpServers": {"ikiz-claude": {"command": _python(), "args": [str(MCP_LOCAL)], "env": _mcp_env(),
                                           "description": "Claude'a danışma (ask_claude)"}}}
+    k = _kariyer(base)
+    if k:
+        mcp["mcpServers"]["kariyer"] = {"command": k[0][0], "args": k[0][1:], "env": k[1],
+                                        "description": "Kariyer asistanı (ilan, uygunluk, CV, başvuru hazırlığı)"}
     (home / "mcp.json").write_text(json.dumps(mcp, ensure_ascii=False, indent=2), encoding="utf-8")
     args = ["--provider", "ikiz", "--model", m["id"]] + (["--session", session] if session else [])
     return args, {}
@@ -279,6 +304,13 @@ def _hermes(m, base, ctx, session):
         f"    args: [{_yaml_str(MCP_LOCAL)}]\n"
         "    env:\n" + env + "\n"
     )
+    k = _kariyer(base)
+    if k:
+        text += ("  kariyer:\n"
+                 f"    command: {_yaml_str(k[0][0])}\n"
+                 f"    args: [{_yaml_str(k[0][1])}]\n"
+                 "    timeout: 900\n"
+                 "    env:\n" + "\n".join(f"      {a}: {_yaml_str(b)}" for a, b in k[1].items()) + "\n")
     (home / "config.yaml").write_text(text, encoding="utf-8")
     return ["chat"] + (["--resume", session] if session else []), {"PYTHONIOENCODING": "utf-8"}
 
