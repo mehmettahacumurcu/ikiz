@@ -394,7 +394,7 @@
                     "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}}]},
         {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
          "speed": "tahmini: üretim ~10-17 t/s, prompt ~25-45 t/s (aynı ayarlar PC1 CPU'sunda 17 / 44 t/s)",
-         "experimental": "PC2'de 400k bağlamla açıldı (Q5, GPU 7.4/8 GB) ama boş RAM 13 GB'tı: uzmanlar diskten sayfalandı, prompt ~0.5 t/s (kullanılamaz). Aynı ayarlar PC1'de doğrulandı: 10k prompt temiz, 98.8k iğne testi geçti, 400k bağlam açıldı (GPU'da 6.9 GB: 1.3 ağırlık + 3.7 KV + 1.9 hesap). PC2'de boş RAM uzmanlar kadar olmalı (Q6 ~23 GB, Q5 ~20 GB); yoksa diskten sayfalanır ve çok yavaşlar.",
+         "experimental": "Q6_K PC2'nin RAM'ine sığmıyor: uzmanlar ~23 GB ister, PC2'de uygulamalar kapalıyken bile ~20 GB boş kalıyor; diskten sayfalanır ve çok yavaşlar. PC2 için Q5 sürümünü kullan.",
          "note": "Tüm uzmanlar RAM'de ve CPU'da hesaplanıyor (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV.",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
                     "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
@@ -419,10 +419,40 @@
       "notes": "Q6_K ile aynı model, ~3.5 GB daha az RAM ister (PC2 yedeği). Thinking Machines Lab, Apache 2.0. Kendi llama.cpp sürümüyle çalışır (llama-inkling, b12617). En az düşünme (none) bile düşünmeyi tamamen kapatmaz.",
       "profiles": [
         {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
-         "speed": "tahmini: üretim ~10-17 t/s, prompt ~25-45 t/s (aynı ayarlar PC1 CPU'sunda 17 / 44 t/s)",
-         "experimental": "PC2'de 400k bağlamla açıldı (Q5, GPU 7.4/8 GB) ama boş RAM 13 GB'tı: uzmanlar diskten sayfalandı, prompt ~0.5 t/s (kullanılamaz). Aynı ayarlar PC1'de doğrulandı: 10k prompt temiz, 98.8k iğne testi geçti, 400k bağlam açıldı (GPU'da 6.9 GB: 1.3 ağırlık + 3.7 KV + 1.9 hesap). PC2'de boş RAM uzmanlar kadar olmalı (Q6 ~23 GB, Q5 ~20 GB); yoksa diskten sayfalanır ve çok yavaşlar.",
-         "note": "Tüm uzmanlar RAM'de ve CPU'da hesaplanıyor (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV.",
+         "speed": "ölçüldü (PC2, 400k): üretim ~9 t/s, prompt ~15-18 t/s; 22.7k iğne testi geçti",
+         "note": "Tüm uzmanlar RAM'de ve CPU'da (--no-op-offload); GPU'da 6.9 GB (400k). PC2'de ~20 GB boş RAM ister: Unreal gibi büyük uygulamalar açıkken diskten sayfalanır ve çok yavaşlar.",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
+                    "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
+      ]
+    },
+    {
+      "id": "inkling-2-mini-iq4-1m",
+      "name": "Inkling 2 Mini 26B-A3.4B (IQ4_NL, PC2: tamamı RAM'de / 1M)",
+      "family": "Inkling 2", "arch": "MoE 26B, 3.4B aktif (6-17. katmanlar 3 kez döner)", "quant": "IQ4_NL", "size_gb": 15.0,
+      "tags": ["genel", "thinking", "uzun context"], "abliterated": false,
+      "repo": "bartowski/thinkingmachines_Inkling-2-Mini-GGUF", "rev": "76d57028717ed7c63f5e90de75234cae0bc9b360",
+      "engine": "llama-inkling",
+      "files": [{"path": "thinkingmachines_Inkling-2-Mini-IQ4_NL.gguf", "sha256": "b41667c2a20babae87997313e44bd23dfc5555c4edbbfb16d57b10435dc5114c", "size": 16110056512}],
+      "ctx_train": 1048576,
+      "thinking": {"type": "effort", "kwarg": "reasoning_effort",
+        "map": {"off": "none", "minimal": "minimal", "low": "low", "medium": "medium", "high": "high", "max": "max"},
+        "levels": [{"id": "off", "label": "En az (none)"}, {"id": "minimal", "label": "Çok az"}, {"id": "low", "label": "Düşük"},
+                   {"id": "medium", "label": "Orta"}, {"id": "high", "label": "Yüksek"}, {"id": "max", "label": "En yüksek"}],
+        "default": "high"},
+      "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
+      "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
+      "notes": "PC2'nin boş RAM'ine diske taşmadan sığan en yüksek quant (uzmanlar ~14 GB). 400k: tamamı RAM'de. 1M (1,048,576) için: KV (q4_0, 9.2 GB) RAM'de, uzmanlar RAM'de; PC2'de neredeyse tüm RAM'i kullanır.",
+      "profiles": [
+        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
+         "speed": "ölçüldü (PC2, 400k): üretim ~11 t/s, prompt ~19 t/s; diske taşma yok (RAM'de ~16 GB, 6 GB boş kaldı)",
+         "note": "Uzmanlar RAM'de ve CPU'da (--no-op-offload); GPU'da 6.9 GB (400k, KV q4_0).",
+         "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
+                    "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]},
+        {"id": "pc2-1m", "label": "PC2 tek (1M)", "host": "PC2", "rpc": [], "ctx_default": 1048576, "ctx_max": 1048576,
+         "speed": "ölçüldü (PC2, 1M, kısa prompt): üretim ~6 t/s, prompt ~5 t/s",
+         "experimental": "Yalnız kısa promptlarla denendi. 1M açılıyor (GPU 7.5/8 GB, KV 9.2 GB RAM'de) ama PC2'nin RAM'i neredeyse doluyor; uzun prompt ve iğne testi yapılmadı.",
+         "note": "KV RAM'de (--no-kv-offload), uzmanlar CPU'da; GPU'da ağırlık 1.3 GB + hesap 5.7 GB.",
+         "tiers": [{"max": 1048576, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "no-kv-offload": true, "ubatch-size": 8, "cache-ram": 0,
                     "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
       ]
     },
