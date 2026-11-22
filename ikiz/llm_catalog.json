@@ -394,7 +394,7 @@
                     "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}}]},
         {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
          "speed": "tahmini: üretim ~10-17 t/s, prompt ~25-45 t/s (aynı ayarlar PC1 CPU'sunda 17 / 44 t/s)",
-         "experimental": "PC2'nin kendisinde henüz çalıştırılmadı (test sırasında PC2'nin RAM'i ve GPU'su başka işlerle doluydu). Aynı ayarlar PC1'de doğrulandı: 10k prompt temiz, 98.8k iğne testi geçti, 400k bağlam açıldı (GPU'da 6.9 GB: 1.3 ağırlık + 3.7 KV + 1.9 hesap). PC2'de boş RAM uzmanlar kadar olmalı (Q6 ~23 GB, Q5 ~20 GB); yoksa diskten sayfalanır ve çok yavaşlar.",
+         "experimental": "PC2'de 400k bağlamla açıldı (Q5, GPU 7.4/8 GB) ama boş RAM 13 GB'tı: uzmanlar diskten sayfalandı, prompt ~0.5 t/s (kullanılamaz). Aynı ayarlar PC1'de doğrulandı: 10k prompt temiz, 98.8k iğne testi geçti, 400k bağlam açıldı (GPU'da 6.9 GB: 1.3 ağırlık + 3.7 KV + 1.9 hesap). PC2'de boş RAM uzmanlar kadar olmalı (Q6 ~23 GB, Q5 ~20 GB); yoksa diskten sayfalanır ve çok yavaşlar.",
          "note": "Tüm uzmanlar RAM'de ve CPU'da hesaplanıyor (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV.",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
                     "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
@@ -420,7 +420,7 @@
       "profiles": [
         {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
          "speed": "tahmini: üretim ~10-17 t/s, prompt ~25-45 t/s (aynı ayarlar PC1 CPU'sunda 17 / 44 t/s)",
-         "experimental": "PC2'nin kendisinde henüz çalıştırılmadı (test sırasında PC2'nin RAM'i ve GPU'su başka işlerle doluydu). Aynı ayarlar PC1'de doğrulandı: 10k prompt temiz, 98.8k iğne testi geçti, 400k bağlam açıldı (GPU'da 6.9 GB: 1.3 ağırlık + 3.7 KV + 1.9 hesap). PC2'de boş RAM uzmanlar kadar olmalı (Q6 ~23 GB, Q5 ~20 GB); yoksa diskten sayfalanır ve çok yavaşlar.",
+         "experimental": "PC2'de 400k bağlamla açıldı (Q5, GPU 7.4/8 GB) ama boş RAM 13 GB'tı: uzmanlar diskten sayfalandı, prompt ~0.5 t/s (kullanılamaz). Aynı ayarlar PC1'de doğrulandı: 10k prompt temiz, 98.8k iğne testi geçti, 400k bağlam açıldı (GPU'da 6.9 GB: 1.3 ağırlık + 3.7 KV + 1.9 hesap). PC2'de boş RAM uzmanlar kadar olmalı (Q6 ~23 GB, Q5 ~20 GB); yoksa diskten sayfalanır ve çok yavaşlar.",
          "note": "Tüm uzmanlar RAM'de ve CPU'da hesaplanıyor (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV.",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
                     "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
