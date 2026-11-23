@@ -235,7 +235,7 @@ $env:IKIZ_CONFIG="C:\temp\friday-test\config.json"; $env:IKIZ_HOST="127.0.0.1"; 
 # config.json: {"name":"TEST1","port":7791,"token":"test-friday-token","peers":[],"audio_port":7792,
 #               "llm":{"server_port":7795},"friday":{"stt_model":"small","stt_device":"cpu"}}
 uv run python scripts/friday_mock_llm.py 7795 C:\temp\friday-test\mock.jsonl          # sahte model (araç çağırır)
-uv run python scripts/friday_e2e.py http://127.0.0.1:7791 test-friday-token --mock-log C:\temp\friday-test\mock.jsonl
+uv run python scripts/friday_e2e.py http://127.0.0.1:7791 test-friday-token --mock-log C:\temp\friday-test\mock.jsonl --gpu   # --gpu: STT large-v3-turbo GPU'da
 $env:IKIZ_CONFIG="C:\temp\friday-test\config.json"; uv run python scripts/friday_unit.py   # metin kuralları, kapalı PC
 ```
 
