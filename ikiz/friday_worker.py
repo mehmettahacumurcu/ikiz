@@ -26,6 +26,26 @@ import wave
 
 import numpy as np
 
+def _cuda_dlls():
+    """CTranslate2 loads cuBLAS / cuDNN by name when it first runs on the GPU: point Windows at the copies the
+    nvidia-* wheels put in this venv (no system CUDA install needed)."""
+    import site
+    for sp in site.getsitepackages():
+        root = os.path.join(sp, "nvidia")
+        if not os.path.isdir(root):
+            continue
+        for lib in sorted(os.listdir(root)):
+            d = os.path.join(root, lib, "bin")
+            if os.path.isdir(d):
+                os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+                try:
+                    os.add_dll_directory(d)
+                except (OSError, AttributeError):
+                    pass
+
+
+_cuda_dlls()
+
 SR = 16000
 CHUNK = 512  # Silero VAD frame (32 ms at 16 kHz)
 MODELS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "tools", "friday-models")
@@ -575,6 +595,14 @@ def models():
     return out
 
 
+PIPER_COMMUNITY = {  # Piper voices from other Hugging Face repositories (rhasspy has no Turkish female voice)
+    "tr_TR-ilkiz-medium": {
+        "repo": "ilkeraktuna/piper-tts-tr-ilkiz-medium", "rev": "ecf42bcc271974d000542f5868d81bbcf4e4ec0f",
+        "stem": "ilkiz", "license": "MIT",
+        "sha256": {".onnx": "c8dbe6ea87210f2a4132efd53aaf6d548f187c756ca656dd7a20e8b251dd14c7",
+                   ".onnx.json": "f6b72e99f239b180083edb87d70e5eb77fdede8a7454ac28d29eb996fdd8fa57"}},
+}
+
 WHISPER_REPOS = {  # faster-whisper's own names -> CTranslate2 conversions on Hugging Face (the ones it downloads)
     "tiny.en": "Systran/faster-whisper-tiny.en", "base.en": "Systran/faster-whisper-base.en",
     "tiny": "Systran/faster-whisper-tiny", "base": "Systran/faster-whisper-base",
@@ -598,15 +626,28 @@ def download(req):
     if kind == "piper":
         if not re.fullmatch(r"[a-z]{2}_[A-Z]{2}-[\w]+-(x_low|low|medium|high)", name):
             raise ValueError(f"Geçersiz Piper ses adı: {name}")
+        import hashlib
         import urllib.request
-        lang, rest = name.split("-", 1)
-        voice, quality = rest.rsplit("-", 1)
-        base = (f"https://huggingface.co/rhasspy/piper-voices/resolve/main/{lang.split('_')[0]}/{lang}/{voice}/"
-                f"{quality}/{name}")
         os.makedirs(os.path.join(MODELS, "piper"), exist_ok=True)
+        extra = PIPER_COMMUNITY.get(name)
+        if extra:  # a voice outside rhasspy/piper-voices: a pinned revision, checked against its sha256
+            base = f"https://huggingface.co/{extra['repo']}/resolve/{extra['rev']}/{extra['stem']}"
+        else:
+            lang, rest = name.split("-", 1)
+            voice, quality = rest.rsplit("-", 1)
+            base = (f"https://huggingface.co/rhasspy/piper-voices/resolve/main/{lang.split('_')[0]}/{lang}/{voice}/"
+                    f"{quality}/{name}")
         for ext in (".onnx.json", ".onnx"):
             dest = os.path.join(MODELS, "piper", name + ext)
             urllib.request.urlretrieve(base + ext, dest + ".part")
+            if extra:
+                h = hashlib.sha256()
+                with open(dest + ".part", "rb") as f:
+                    for block in iter(lambda: f.read(1 << 20), b""):
+                        h.update(block)
+                if h.hexdigest() != extra["sha256"][ext]:
+                    os.remove(dest + ".part")
+                    raise RuntimeError(f"{name}{ext}: sha256 tutmadı (bozuk ya da değişmiş dosya), silindi")
             os.replace(dest + ".part", dest)
         return {"path": os.path.join(MODELS, "piper", name + ".onnx")}
     raise ValueError(f"Bilinmeyen model türü: {kind}")

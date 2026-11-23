@@ -62,10 +62,10 @@
       "check": "venv\\Scripts\\hermes.exe", "requirements": "hermes-requirements.txt", "python": "3.12", "lan": false
     },
     "friday": {
-      "name": "Friday ses bileşenleri", "kind": "speech", "version": "1.0 (faster-whisper 1.2.1, piper 1.8.0)",
+      "name": "Friday ses bileşenleri", "kind": "speech", "version": "1.1 (faster-whisper 1.2.1, piper 1.8.0, CUDA 12 cuBLAS/cuDNN)",
       "needs": ["uv"], "check": "venv\\Scripts\\python.exe", "requirements": "friday-requirements.txt",
       "python": "3.12", "lan": false,
-      "note": "Konuşma tanıma (faster-whisper), ses sentezi (Piper), VAD (onnxruntime), mikrofon (pyaudiowpatch). Modeller tools/friday-models altında."
+      "note": "Konuşma tanıma (faster-whisper), ses sentezi (Piper), VAD (onnxruntime), mikrofon (pyaudiowpatch), GPU için NVIDIA cuBLAS/cuDNN (CUDA 12, pip paketleri; sistem CUDA kurulumu gerekmez). Modeller tools/friday-models altında."
     }
   }
 }

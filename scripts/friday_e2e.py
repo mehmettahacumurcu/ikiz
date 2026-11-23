@@ -23,6 +23,7 @@ BASE, TOKEN = sys.argv[1], sys.argv[2]
 ARGS = sys.argv[3:]
 MOCK_LOG = ARGS[ARGS.index("--mock-log") + 1] if "--mock-log" in ARGS else None
 ONLY = set(ARGS[ARGS.index("--only") + 1].split(",")) if "--only" in ARGS else None
+GPU = "--gpu" in ARGS  # speech-to-text with large-v3-turbo on the GPU (else small on the CPU)
 H = {"Authorization": f"Bearer {TOKEN}"}
 c = httpx.Client(base_url=BASE, headers=H, timeout=300)
 TR, EN = "tr_TR-dfki-medium", "en_GB-cori-high"
@@ -120,7 +121,9 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     api("POST", "/api/friday/stop")
     api("POST", "/api/friday/clear")
-    api("POST", "/api/friday/settings", {"voice_reply": True, "stt_device": "cpu"})
+    api("POST", "/api/friday/settings", {"voice_reply": True, "stt_device": "auto" if GPU else "cpu",
+                                         "stt_model": "large-v3-turbo" if GPU else "small"})
+    voice_tr = api("GET", "/api/friday")["settings"]["voice_tr"]
     st = api("POST", "/api/friday/start", {"inject": True})
     assert st["enabled"] and st["inject"], st
     has_model = MOCK_LOG is not None
@@ -144,7 +147,7 @@ def main():
                   f"cevap={f[0]['text'][:100] if f else None!r}")
         else:
             check("tr: model yokken uygun mesaj", f and f[0].get("no_model"), f"cevap={f[0]['text'] if f else None!r}")
-        check("tr: sesli cevap sentezlendi", f and f[0].get("tts") and f[0]["tts"]["voice"] == TR,
+        check("tr: sesli cevap sentezlendi", f and f[0].get("tts") and f[0]["tts"]["voice"] == voice_tr,
               f"tts={f[0].get('tts') if f else None} hata={f[0].get('tts_error') if f else None}")
 
     if case("fillers"):
@@ -211,8 +214,9 @@ def main():
         with wave.open(io.BytesIO(wav)) as w:
             sr, x = w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32)
         x16 = np.interp(np.arange(0, len(x), sr / 16000), np.arange(len(x)), x).astype("<i2")
-        r = api("POST", "/api/friday/stt", {"pcm": base64.b64encode(x16.tobytes()).decode(), "model": "small",
-                                             "device": "cpu", "language": "auto"})
+        r = api("POST", "/api/friday/stt", {"pcm": base64.b64encode(x16.tobytes()).decode(),
+                                             "model": "large-v3-turbo" if GPU else "small",
+                                             "device": "auto" if GPU else "cpu", "language": "auto"})
         # the service is what is checked here; a CPU "small" model may still mishear one letter of the TTS voice
         check("STT servisi (/api/friday/stt)", r["language"] == "tr" and "terini" in r["text"].lower(),
               f"{r['text']!r} {r['language']} {r['seconds']} sn")

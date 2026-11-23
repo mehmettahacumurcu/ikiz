@@ -116,7 +116,7 @@ function frRender() {
   const t = $("#fr-toggle");
   t.textContent = st.enabled ? "Hızlı kapat" : "Friday'i aç";
   t.className = st.enabled ? "danger" : "primary";
-  t.disabled = !m || st.missing || !st.installed || state === "starting";
+  t.disabled = !m || st.missing || (!st.installed && !st.outdated) || state === "starting";
   const s = st.settings || {};
   $("#fr-sub").innerHTML = st.enabled
     ? `🎙 <b>${esc(m.name)}</b> mikrofonu dinleniyor (${esc(st.mic || "")}). "Friday" deyip komutunu söyle. Uyandırma kelimesinden önceki ses hiçbir yere gitmez.`
@@ -126,9 +126,10 @@ function frRender() {
   if (m && st.installed === false) {
     const mm = FR.models[m.name] || {};
     const job = mm.tool;
-    ban.push(`<div class="banner"><span>Friday ses bileşenleri ${esc(m.name)}'de kurulu değil (Python ortamı ~400 MB + modeller).
+    ban.push(`<div class="banner"><span>${st.outdated ? `Friday ses bileşenlerinin yeni sürümü var (${esc(m.name)}).`
+      : `Friday ses bileşenleri ${esc(m.name)}'de kurulu değil (Python ortamı GPU kütüphaneleriyle ~2,3 GB, modeller ~2,5 GB; tek tuşla kurulur).`}
       ${job?.state === "running" ? `Kuruluyor: ${esc(job.detail || "")}` : job?.state === "error" ? `Kurulamadı: ${esc(job.error || "")}` : ""}</span>
-      <button class="primary sm" data-fr="install" ${job?.state === "running" ? "disabled" : ""}>Kur</button></div>`);
+      <button class="primary sm" data-fr="install" ${job?.state === "running" ? "disabled" : ""}>${st.outdated ? "Güncelle" : "Kur"}</button></div>`);
   }
   if (st.pending) ban.push(`<div class="banner"><span>❔ ${esc(st.pending.text)}</span>
       <button class="primary sm" data-fr="yes">Onayla</button><button class="sm" data-fr="no">İptal</button></div>`);

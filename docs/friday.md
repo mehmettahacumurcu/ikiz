@@ -55,7 +55,9 @@ friday.py: metni temizle (Friday, ııı/şey, altyazı halüsinasyonu) ←─�
 - `ikiz/api_friday.py`: `/api/friday*` uçları.
 - `ikiz/web/friday.js` ve `friday.css`: panel sekmesi.
 - Kurulum: `toolbox.py`'nin `friday` aracı (`tools_manifest.json`).
-  - Python 3.12 venv'i, `ikiz/locks/friday-requirements.txt` ile `uv pip install --require-hashes` kurulur (her paket sha256'lı).
+  - Python 3.12 venv'i, `ikiz/locks/friday-requirements.txt` ile `uv pip install --require-hashes` kurulur (her paket sha256'lı). ~2,3 GB.
+  - GPU için NVIDIA'nın cuBLAS ve cuDNN pip paketleri (CUDA 12) de bu venv'e gelir; sistem çapında CUDA kurulumu gerekmez. Ses süreci açılışta bu DLL klasörlerini Windows'a gösterir. Bunlar olmadan CTranslate2 `cublas64_12.dll` bulamıyordu.
+  - Kilit değişince (sürüm etiketi `tools_manifest.json`'da) panel "Güncelle" der; tek tuşla yeniden kurulur. Dinleme açıkken güncellenmez.
   - Modeller `tools/friday-models/` altındadır (whisper/, piper/). Resmi Hugging Face depolarından indirilir:
     - Whisper: `Systran/faster-whisper-*`, `mobiuslabsgmbh/faster-whisper-large-v3-turbo`
     - Piper: `rhasspy/piper-voices`
@@ -122,7 +124,8 @@ Bilinen durum: Türkçe Piper sesi İngilizce yazılışı tek başına harf har
 - **Varsayılan: `large-v3-turbo`, cihaz otomatik.** GPU varsa float16 ile çalışır. Türkçe ve İngilizce'de large-v3'e yakın doğruluk, ~8 kat hız.
 - **distil-large-v3 seçilmedi:** yalnızca İngilizce.
 - **GPU yoksa, doluysa ya da CUDA kütüphanesi eksikse:** Friday kendiliğinden CPU'da `small` int8'e geçer.
-  - Bu gece CPU ölçümü: 2–3,5 sn'lik komut ~1,6 sn'de çözüldü.
+  - CPU ölçümü: 2–3,5 sn'lik komut ~1,6 sn'de çözüldü.
+- **GPU ölçümü (PC1, RTX 5070 Ti):** model 1,2 sn'de yükleniyor, 2,4 sn'lik komut 0,2 sn'de çözülüyor. Doğruluk CPU `small`'dan belirgin şekilde iyi ("PC2 açık mı?" CPU'da "PG2 açıkma", GPU'da doğru).
 - **Dil:**
   - Varsayılan "otomatik"tir: Whisper'ın dil olasılıklarından yalnızca Türkçe ve İngilizce karşılaştırılır. Kısa komutun Azerice vb. sanılmasını önler.
   - Onay cevabında (evet/hayır) dil sorunun dilinden alınır. Tek kelimelik "Evet." otomatik tespitte İngilizce sanılıyordu.
@@ -131,7 +134,10 @@ Bilinen durum: Türkçe Piper sesi İngilizce yazılışı tek başına harf har
 
 ### Ses sentezi (TTS): Piper (CPU)
 
-- **Türkçe:** `tr_TR-dfki-medium`. Piper'ın tek Türkçe sesi; erkek sesi, anlaşılır ama robotumsu.
+- **Türkçe (varsayılan): `tr_TR-ilkiz-medium`, kadın sesi.** rhasspy/piper-voices'ta Türkçe kadın sesi yok; bu, topluluğun eğittiği bir Piper sesi ([ilkeraktuna/piper-tts-tr-ilkiz-medium](https://huggingface.co/ilkeraktuna/piper-tts-tr-ilkiz-medium), MIT). Yalnızca ONNX + JSON dosyasıdır, kod çalıştırmaz. Sabit bir sürümden (commit `ecf42bc`) indirilir ve sha256 ile doğrulanır.
+  - Anlaşılırlık ölçümü: 5 Türkçe cümle sentezlenip large-v3-turbo ile geri yazıya çevrildi. Kelime benzerliği ilkiz 0,86, dfki 0,84. Sayılar ("altmış iki" → "62") iki skoru da aşağı çekiyor.
+  - `tr_TR-dfki-medium`: Piper'ın resmi Türkçe sesi; erkek sesi, robotumsu. Ayarlardan seçilebilir.
+  - Değerlendirilen başka bir kadın sesi: Canora Turkish (Kokoro tabanlı, "elif"). Daha anlaşılır olduğu söyleniyor ama kendi Python fonem dönüştürücüsünü (`g2p_tr.py`) çalıştırmak gerekiyor; şimdilik eklenmedi.
 - **İngilizce:** `en_GB-cori-high`. Kadın sesi, doğal.
 - **Hız:** CPU'da gerçek zamandan ~50–70 kat hızlı (12 sn'lik cevap 0,18 sn'de sentezlendi). GPU gerekmez.
 - **Cevabın dili:** metinden tahmin edilir (Türkçe harfler ve sık kelimeler), ses ona göre seçilir. Markdown, kod, bağlantı ve emoji okunmadan önce temizlenir.
@@ -208,7 +214,7 @@ Bilinen durum: Türkçe Piper sesi İngilizce yazılışı tek başına harf har
 | `stt_language` | auto | auto / tr / en |
 | `voice_reply` | false | |
 | `tts_pc` | `""` | |
-| `voice_tr` | tr_TR-dfki-medium | |
+| `voice_tr` | tr_TR-ilkiz-medium | Kadın sesi |
 | `voice_en` | en_GB-cori-high | |
 | `speed` | 1.0 | |
 | `volume` | 100 | |

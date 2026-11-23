@@ -55,7 +55,7 @@ DEFAULTS = {
     "stt_language": "auto",  # auto (Turkish or English) | tr | en
     "voice_reply": False,
     "tts_pc": "",
-    "voice_tr": "tr_TR-dfki-medium",
+    "voice_tr": "tr_TR-ilkiz-medium",  # female (community Piper voice, MIT); dfki is the official male one
     "voice_en": "en_GB-cori-high",
     "speed": 1.0,
     "volume": 100,
@@ -67,7 +67,7 @@ DEFAULTS = {
     "keep_audio": False,
 }
 WHISPER_CHOICES = ["tiny.en", "base.en", "tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
-PIPER_CHOICES = ["tr_TR-dfki-medium", "en_GB-cori-high", "en_GB-cori-medium", "en_US-lessac-medium",
+PIPER_CHOICES = ["tr_TR-ilkiz-medium", "tr_TR-dfki-medium", "en_GB-cori-high", "en_GB-cori-medium", "en_US-lessac-medium",
                  "en_US-lessac-high", "en_US-amy-medium", "en_GB-alba-medium", "en_GB-jenny_dioco-medium",
                  "en_US-ryan-high"]
 STATES = {"off": "Kapalı", "starting": "Açılıyor", "listening": "Dinliyor", "awake": "Uyandı", "follow": "Cevap bekliyor",
@@ -1036,7 +1036,8 @@ class Friday:
         s = settings()
         p = self.pending
         return {
-            "pc": CFG["name"], "installed": bool(python_exe()), "enabled": self.enabled, "state": self.state,
+            "pc": CFG["name"], "installed": _installed(), "outdated": bool(python_exe()) and not _installed(),
+            "enabled": self.enabled, "state": self.state,
             "state_label": STATES.get(self.state, self.state), "level": round(self.level, 4), "mic": self.mic,
             "error": self.error, "busy": self.busy, "inject": self.inject_mode,
             "pending": {"id": p["id"], "text": p["text"]} if p else None,
@@ -1070,7 +1071,7 @@ async def models():
     if pd.is_dir():
         out["piper"] = sorted(p.stem for p in pd.glob("*.onnx") if p.with_name(p.name + ".json").is_file())
     out["whisper_choices"], out["piper_choices"] = WHISPER_CHOICES, PIPER_CHOICES
-    out["installed"] = bool(python_exe())
+    out["installed"] = _installed()
     return out
 
 
@@ -1097,15 +1098,30 @@ def download(kind, name):
     return _downloads[key]
 
 
-def install():
-    """Installs the speech packages (tools/friday) and then the default models."""
+def _installed():
+    """The speech packages at the version this ikiz pins (an older copy still runs, but is offered an update)."""
     from . import toolbox
+    try:
+        return toolbox.path_of("friday") is not None
+    except (LookupError, OSError, ValueError):
+        return bool(python_exe())
+
+
+def install():
+    """Installs (or updates) the speech packages (tools/friday) and then the default models."""
+    from . import toolbox
+    if friday.enabled:
+        raise RuntimeError("Önce Friday'i kapat: dinlerken bileşenleri güncellenemez")
+    friday.worker.stop()  # the installer does not replace a folder whose Python is running
     order = toolbox.install_many(["friday"])
     s = settings()
 
     def after():
-        while toolbox.jobs.get("friday", {}).get("state") == "running" or not python_exe():
-            if toolbox.jobs.get("friday", {}).get("state") == "error":
+        # models are fetched by the speech process itself: only once the packages are in place, or the old copy's
+        # Python would be running inside the folder the installer is about to replace
+        deadline = time.time() + 3600
+        while toolbox.path_of("friday") is None:
+            if (toolbox.jobs.get("friday") or {}).get("state") == "error" or time.time() > deadline:
                 return
             time.sleep(2)
         need = [("whisper", s["kws_model"]), ("whisper", "small"), ("piper", s["voice_tr"]), ("piper", s["voice_en"])]
