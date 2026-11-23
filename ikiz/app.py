@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, api_claude, api_setup, api_tools, audio, claude, deskflow, discovery, files, llm, runs
-from . import api_kariyer, api_llm, llm_proxy
+from . import api_gateway, api_kariyer, api_llm, gateway, llm_proxy
 from . import restart as restarter
 from .api_audio import router as audio_router
 from .config import CFG, peer_by_name
@@ -43,6 +43,7 @@ async def lifespan(_app):
         # local-only test instance: no LAN beacons; a loopback listener only when a test port is given
         discovery.start(beacons=False, bind="127.0.0.1" if os.environ.get("IKIZ_DISCOVERY_PORT") else None)
     bus.emit("system", f"{CFG['name']} ajanı başladı", f"{lan_ip()}:{CFG['port']}")
+    threading.Thread(target=gateway.autostart, daemon=True).start()  # the messaging gateway, when asked to
     async with mcp.session_manager.run():
         yield
 
@@ -56,6 +57,7 @@ app.include_router(api_setup.router)
 app.include_router(audio_router)
 app.include_router(api_llm.router)
 app.include_router(api_kariyer.router)
+app.include_router(api_gateway.router)
 app.include_router(llm_proxy.router)  # /llm/<client>/v1/...: checks the llama-server key itself
 
 

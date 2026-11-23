@@ -509,8 +509,9 @@ def _from_internet(tid, t, tmp, j):
         if not node:
             raise RuntimeError("Node.js kurulu değil")
         npm = node.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
-        for f in ("package.json", "package-lock.json"):  # npm ci installs exactly the lockfile, integrity-checked
-            shutil.copy2(LOCKS / t["npm_lock"] / f, tmp / f)
+        for f in (LOCKS / t["npm_lock"]).iterdir():  # npm ci installs exactly the lockfile, integrity-checked;
+            if f.is_file():  # other files there (the WhatsApp bridge's own scripts) come along
+                shutil.copy2(f, tmp / f.name)
         j.update(source="internet (npm, kilitli)", detail=f"npm ci ({t['version']})")
         env = {**os.environ, "npm_config_cache": str(tool_dir("node") / "npm-cache"), "npm_config_update_notifier": "false"}
         _run([str(node), str(npm), "ci", "--no-audit", "--no-fund", "--ignore-scripts", "--omit=dev"], env, j, cwd=tmp)

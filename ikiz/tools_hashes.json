@@ -228,6 +228,20 @@
      "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js": "e79626f2dd6f94aa45d30f3fa63cd84319a6eefcd150b353cfaf274366926774"
     }
    }
+  ],
+  "hermes-wa": [
+   {
+    "variant": "hermes 0.19.0 (3ef6bbd)",
+    "files": {
+     "bridge.js": "f6c1394bc6fa2984825ca41e7b7881382ed5659811bb7212116b14dca89f2745",
+     "bridge_helpers.js": "b08e2dd49cd299a2953fc45e1282caf70a91b1781a154e6f04f8cc71fafd2eca",
+     "allowlist.js": "420b7cccf0888069de195825d726da76cc2dcf3f1fbd2e4ee163138eff83f9fb",
+     "outbound_ids.js": "d022374c0a055eb4b8b60232ee4a6b1c749b78fe828e0b67bcb864e2917d8680",
+     "owner_message_gate.js": "c1388cfa100d662ca04bca72e003e94c5ec56d87288a7a27ccbbaf6bd8b5f8af",
+     "package.json": "51678e5e739149c050c257592cd449ecbb8d306c308cf6698cc82bc3092e6ca6",
+     "package-lock.json": "346391bab09f6e264e454d776c4461fc3b112ab1038b76e308b9d2c78d29119d"
+    }
+   }
   ]
  }
 }

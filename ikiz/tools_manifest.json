@@ -58,8 +58,13 @@
                "size": 15529884, "sha256": "529e78a9cec6cd7e3e014f7ecd8bda0c113969d4ed0f2efeedb85c30943325b8"}]
     },
     "hermes": {
-      "name": "Hermes Agent", "kind": "harness", "version": "0.19.0+mcp", "needs": ["uv"],
+      "name": "Hermes Agent", "kind": "harness", "version": "0.19.0+mcp+msg", "needs": ["uv"],
       "check": "venv\\Scripts\\hermes.exe", "requirements": "hermes-requirements.txt", "python": "3.12", "lan": false
+    },
+    "hermes-wa": {
+      "name": "WhatsApp köprüsü (Hermes)", "kind": "addon", "version": "hermes-0.19.0", "needs": ["node"],
+      "check": "node_modules\\@whiskeysockets\\baileys\\package.json", "npm_lock": "hermes-whatsapp",
+      "note": "Mesajlaşma geçidinin WhatsApp bağlantısı (Baileys). Hermes 0.19.0'ın köprü kaynağı, kilitli npm paketleri."
     }
   }
 }
