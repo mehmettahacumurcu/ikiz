@@ -458,6 +458,11 @@ def _args_for(m, p, ctx, path, rpc_hosts, thinking=None):
     opts.update(thinking_args(m, thinking))
     args = [str(server_exe(engine_of(m, p))), "-m", path, "--host", "0.0.0.0", "--port", str(CFG["llm"]["server_port"]),
             "-c", str(ctx), "--alias", m["id"], "--jinja", "--api-key-file", str(_api_key_file())]
+    for f in m.get("files", []):  # an adapter applied on top of the base file (e.g. an uncensoring LoRA)
+        if f.get("role") == "lora":
+            hit = _local_files().get(_local_name(f).lower())
+            if hit:
+                args += ["--lora", hit["path"]]
     if rpc_hosts:
         args += ["--rpc", ",".join(rpc_hosts)]
     for k, v in opts.items():
@@ -797,8 +802,12 @@ def delete_model(model_id):
         raise RuntimeError("Model çalışıyor; önce durdur")
     removed = []
     files = _local_files(max_age=0)
+    # a file another catalog model also uses (a shared base under a LoRA) stays
+    shared = {_local_name(f).lower() for x in catalog_data()["models"] if x["id"] != m["id"] for f in x.get("files", [])}
     for f in m["files"]:
         hit = files.get(_local_name(f).lower())
+        if hit and _local_name(f).lower() in shared:
+            continue
         if hit:
             Path(hit["path"]).unlink()
             removed.append(hit["path"])
