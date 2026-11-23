@@ -1,0 +1,2 @@
+# Files whose sha256 is pinned in ikiz/tools_hashes.json: keep them byte-identical (no CRLF on Windows checkouts)
+ikiz/locks/hermes-whatsapp/** -text

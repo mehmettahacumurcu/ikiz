@@ -1,7 +1,8 @@
 "use strict";
 /* LLM view: local models on the home PCs (llama.cpp). Loaded before app.js; uses its helpers ($, esc, api, post,
    toast, md, S...) only at call time. Tabs: Sohbet (chats + history), Modeller (catalog), İstekler (request log of a
-   PC's model), Kurulum (engine per PC). Live figures of the running models sit above the tabs. */
+   PC's model), Kurulum (engine per PC), Mesajlaşma (the Hermes messaging gateway, gateway.js). Live figures of the
+   running models sit above the tabs. */
 
 const L = {
   tab: "sohbet", cat: {}, catAt: 0, chats: [], chatsAt: 0, cur: null, curPc: null, stream: null,
@@ -90,12 +91,12 @@ function llmRunning() {
 
 /* ---------- mount / tabs ---------- */
 function mountLlm(args = []) {
-  if (["sohbet", "modeller", "istekler", "kurulum"].includes(args[0])) L.tab = args[0];
+  if (["sohbet", "modeller", "istekler", "kurulum", "mesajlasma"].includes(args[0])) L.tab = args[0];
   $("#view").className = "llmv";
   $("#view").innerHTML = `
     <div class="llm-top">
       <div class="llm-tabs">
-        <button data-tab="sohbet">Sohbet</button><button data-tab="modeller">Modeller</button><button data-tab="istekler">İstekler</button><button data-tab="kurulum">Kurulum</button>
+        <button data-tab="sohbet">Sohbet</button><button data-tab="modeller">Modeller</button><button data-tab="istekler">İstekler</button><button data-tab="kurulum">Kurulum</button><button data-tab="mesajlasma">Mesajlaşma</button>
       </div>
       <div class="llm-run" id="llm-run"></div>
     </div>
@@ -138,6 +139,7 @@ function llmRender() {
   llmRenderRunning();
   llmRenderLive();
   if (L.tab === "kurulum") llmRenderSetup();
+  else if (L.tab === "mesajlasma") llmRenderGateway();
   else if (L.tab === "modeller") llmRenderModels();
   else if (L.tab === "istekler") llmLoadRequests(false);
   else llmRenderChatChrome();
@@ -155,7 +157,7 @@ function llmRenderRunning() {
 }
 
 /* ---------- Kurulum ---------- */
-const TOOL_ORDER = ["llama", "llama-inkling", "opencode", "goose", "pi", "hermes", "node", "uv"];
+const TOOL_ORDER = ["llama", "llama-inkling", "opencode", "goose", "pi", "hermes", "hermes-wa", "node", "uv"];
 
 function llmToolRow(pc, t) {
   const j = t.job || {};

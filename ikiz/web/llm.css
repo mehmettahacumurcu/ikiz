@@ -156,3 +156,15 @@ dialog.llm-dirdlg { width: min(640px, 94vw); }
   .llm-lc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .llm-req { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* LLM → Mesajlaşma (gateway.js) */
+.gw-top { gap: 12px; margin-bottom: 4px; }
+.gw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.gw-card { display: flex; flex-direction: column; gap: 8px; }
+.gw-card h4 { margin: 0; }
+.gw-card label.small { display: flex; flex-direction: column; gap: 4px; }
+.gw-card h4 label, .gw-card label.gw-chk { display: flex; flex-direction: row; align-items: center; gap: 6px; text-align: left; }
+.gw-tools { display: flex; flex-direction: column; gap: 4px; }
+.gw-steps { margin: 0; padding-left: 18px; }
+.gw-qr { background: #fff; border-radius: 8px; padding: 8px; width: 260px; max-width: 100%; }
+.gw-qr svg { width: 100%; height: auto; display: block; }
