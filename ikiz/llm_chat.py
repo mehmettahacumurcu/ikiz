@@ -180,7 +180,10 @@ def _thinking_params(model, level, budget):
         if level == "off" and th.get("off"):  # Qwen3.8: no "none" effort, thinking is switched off separately
             return {"chat_template_kwargs": dict(th["off"])}, None, ""
         eff = (th.get("map") or {"off": "low"}).get(level, level)
-        return {"chat_template_kwargs": {th.get("kwarg", "reasoning_effort"): eff}, "reasoning_effort": eff}, None, ""
+        out = {"chat_template_kwargs": {th.get("kwarg", "reasoning_effort"): eff}}
+        if th.get("top_level", True):  # llama-inkling reads a top-level reasoning_effort its own way (none -> 0.9)
+            out["reasoning_effort"] = eff
+        return out, None, ""
     if kind == "soft":  # /think and /no_think switches in the prompt
         return {}, (budget if level != "off" else None), (" /no_think" if level == "off" else " /think")
     # "always" / "auto": cannot be switched off in the template; end the reasoning block early instead

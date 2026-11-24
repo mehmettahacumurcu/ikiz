@@ -608,7 +608,10 @@ async def _prime_then_release(t, acc):
     try:
         req = t.req
         asst = _assistant_msg(acc)
-        base = {k: req[k] for k in ("tools", "chat_template_kwargs", "tool_choice") if k in req}
+        # every parameter that can change the rendered prompt (a top-level reasoning_effort does on some builds)
+        base = {k: v for k, v in req.items() if k not in ("messages", "stream", "stream_options", "max_tokens",
+                                                          "n_predict", "temperature", "top_p", "top_k", "min_p",
+                                                          "presence_penalty", "repeat_penalty", "seed")}
         async with httpx.AsyncClient() as c:
             renders = []
             for ph in PLACEHOLDER:

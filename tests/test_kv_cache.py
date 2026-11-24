@@ -89,13 +89,24 @@ class NoReuse(unittest.TestCase):
 
     def test_catalog_flag_keeps_slot_path_out(self):
         CFG["llm"]["kv_cache"] = {"on": True}
-        ink = llm.find_model("inkling-2-mini-iq4-1m")
-        self.assertIs(ink.get("kv_cache"), False)
-        args = llm._args_for(ink, llm.profile_of(ink, "pc2"), 131072, "C:\m.gguf", [])
-        self.assertNotIn("--slot-save-path", args)
         qwen = llm.find_model("qwen3.6-35b-a3b")
-        args = llm._args_for(qwen, llm.profile_of(qwen, "pc1"), 65536, "C:\m.gguf", [])
+        args = llm._args_for(qwen, llm.profile_of(qwen, "pc1"), 65536, "C:\\m.gguf", [])
         self.assertIn("--slot-save-path", args)
+        off = {**qwen, "kv_cache": False}
+        args = llm._args_for(off, llm.profile_of(qwen, "pc1"), 65536, "C:\\m.gguf", [])
+        self.assertNotIn("--slot-save-path", args)
+
+    def test_inkling_thinking_only_in_kwargs(self):
+        """llama-inkling reads a top-level reasoning_effort its own way; it must not be sent (prompt prefix stays the
+        same for the panel's requests and kv_cache's prime)."""
+        from ikiz import llm_chat
+        ink = llm.find_model("inkling-2-mini-iq4-1m")
+        extra, _, _ = llm_chat._thinking_params(ink, "off", None)
+        self.assertEqual(extra, {"chat_template_kwargs": {"reasoning_effort": "none"}})
+        q38 = next(m for m in llm.catalog_data()["models"] if (m.get("thinking") or {}).get("type") == "effort"
+                   and (m.get("thinking") or {}).get("top_level", True))
+        extra, _, _ = llm_chat._thinking_params(q38, "low", None)
+        self.assertIn("reasoning_effort", extra)
 
     def test_no_reuse_turns_it_off(self):
         saved, alive = dict(llm.procs), llm._alive

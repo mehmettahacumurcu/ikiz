@@ -199,22 +199,43 @@ Bu sohbetin kayıt dosyası 254 MB, yazılması 0.15 sn sürdü. Model yeniden b
 yapılamadı: oyun lane'leri RAM'i doldurdu ve bekçi 6 GB'ta testi durdurdu. Aynı diskten yükleme yolu PC1'de yeniden
 başlatma sonrasında ölçüldü.
 
-PC2'de Inkling 2 Mini IQ4_NL (llama-inkling b12617, 128k, ~13k token'lık sohbet):
+Inkling 2 Mini (llama-inkling b12617) ilk denemede kazanç göstermedi. PC2'de, 128k, ~13k token'lık sohbette:
+- ilk okuma 623 sn sürdü;
+- diskten yükleme 0.25 sn (model yeniden başlatıldıktan sonra 2.8 sn) çalıştı, ama ilk token yine ~623 sn'de geldi;
+- takip mesajı 1229 sn sürdü.
+
+Sebep önbellek değildi. Panel düşünme seviyesini iki yerden gönderiyordu: `chat_template_kwargs.reasoning_effort` ve
+üst düzey `reasoning_effort` ("none"). llama-inkling üst düzey alanı kendi yorumluyor ve sistem mesajını "Thinking effort
+level: 0.9" yapıyor. Hazırlama yalnızca kwargs ile "0" yazıyordu. İki prompt 58. karakterde ayrıldı; hazırlama da
+sonraki mesaj da her şeyi baştan okudu. Aynı hata yüzünden panelde "düşünme kapalı" Inkling'de aslında 0.9 seviyesinde
+düşünüyordu.
+
+Düzeltme:
+- Hazırlama, özgün isteğin istemi etkileyen bütün alanlarıyla şablonu uygular.
+- Inkling'in katalog düşünme ayarı `"top_level": false`: seviye yalnızca kwargs ile gider.
+
+`--swa-full` gerekmedi: llama-inkling öneki zaten yeniden kullanıyor (1500 token'lık cevaptan sonra bile takip mesajı
+16 token okudu).
+
+Düzeltmeden sonra PC1'de PC2 profiliyle (uzmanlar CPU'da, ubatch 16, q4_0, `cache-ram 0`, 128k), ~4.2k token'lık
+sohbet:
 
 | Durum | İlk token |
 |---|---|
-| İlk okuma | 623 sn (20.9 t/s) |
-| Diskten geri yükleme (sohbet değişimi sonrası) | yükleme 0.25 sn, ama ilk token yine 624 sn |
-| Model yeniden başlatıldıktan sonra | yükleme 2.8 sn, ama ilk token yine 623 sn |
-| Farklı context ile açınca | dosya silindi, "önbellek uyumsuz" (kilit doğru çalıştı) |
-| Önbellek boyutu | 13k token: 261 MB |
+| İlk okuma | 73 sn (57 t/s) |
+| Takip mesajı | 0.6 sn (yalnızca yeni ~12–20 token) |
+| Sohbet değişimi sonrası diskten dönmek (yükleme 0.2 sn) | 1.05 sn |
+| Model yeniden başlatıldıktan sonra (yükleme 0.27 sn) | 1.3 sn |
+| Farklı context (64k) ile açınca | "önbellek uyumsuz", dosya silindi, baştan okudu (73.6 sn) |
+| Önbellek boyutu | ~0.55 GB (4.2k token, kayıt noktalarıyla) |
 
-Sonuç: llama-inkling bu modelin belleğini yeniden kullanamıyor ("cache_reuse is not supported"). Bellekteki takip
-mesajı dahil her istekte konuşmanın tamamını baştan okuyor. Hazırlama da fazladan bir tam okuma ekliyordu
-(takip mesajı 1229 sn). Bu yüzden:
-- katalogda Inkling modelleri `"kv_cache": false` taşıyor, `--slot-save-path` almıyor;
-- bilinmeyen bir model için hazırlama isteği sohbetin tamamını baştan okursa (en az 2000 token), o model süreci için
-  hazırlama ve kaydetme kendiliğinden kapanır ve panelde bir uyarı çıkar.
+PC2'de 20 t/s ile 13k token'lık sohbet baştan ~10 dk sürüyor. Önbellekle model yeniden başlatıldıktan sonra da birkaç
+saniyede devam etmesi beklenir; bu PC2'de ayrıca ölçülmedi.
+
+Önbelleği yeniden kullanamayan bir model için koruma duruyor:
+- katalogda `"kv_cache": false` olan model `--slot-save-path` almaz;
+- hazırlama isteği sohbetin tamamını baştan okursa (en az 2000 token), o model süreci için hazırlama ve kaydetme
+  kendiliğinden kapanır ve panelde bir uyarı çıkar.
 
 Yavaş PC'lerde kazanç çok daha büyük olur. PC2'de Inkling ~20 t/s prompt okur; 32k token baştan ~27 dakika
 sürerken önbellekten birkaç saniyede yüklenir. Bu PC2'de ölçülmedi.
