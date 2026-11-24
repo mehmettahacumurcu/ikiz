@@ -1,7 +1,8 @@
 "use strict";
 /* Kariyer view: the career assistant (C:\kariyer-asistani) on the PC that has it (PC1). Loaded before app.js;
    uses its helpers ($, esc, api, post, toast, copyText, S, mach) only at call time.
-   Tabs: İlanlar, Başvurular, CV, Projeler ve beceriler, Fırsatlar. A status bar shows the assistant's services
+   Tabs: İlanlar, Başvurular, CV, Projeler ve beceriler, Fırsatlar, Şirket ağı, Kişiler (read-only: the panel never sends
+   a message or opens LinkedIn by itself; outreach drafts are only shown and copied). A status bar shows the assistant's services
    and the last listing scan. Nothing here submits an application: "Formu doldur" opens the page in the
    assistant's own browser window and stops; "Gönderdim" only records what the user says they did. */
 
@@ -15,7 +16,8 @@ const K = {
 try { Object.assign(K.f, JSON.parse(localStorage.getItem("ikiz-kariyer-f") || "{}")); } catch { /* storage blocked */ }
 const kSaveF = () => { try { localStorage.setItem("ikiz-kariyer-f", JSON.stringify(K.f)); } catch { /* ignore */ } };
 
-const K_TABS = [["ilanlar", "İlanlar"], ["basvurular", "Başvurular"], ["cv", "CV"], ["projeler", "Projeler ve beceriler"], ["firsatlar", "Fırsatlar"]];
+const K_TABS = [["ilanlar", "İlanlar"], ["basvurular", "Başvurular"], ["cv", "CV"], ["projeler", "Projeler ve beceriler"], ["firsatlar", "Fırsatlar"],
+  ["sirketler", "Şirket ağı"], ["kisiler", "Kişiler"]];
 const K_TUR = { staj: "Staj", "yeni-mezun": "Yeni mezun", "yari-zamanli": "Yarı zamanlı" };
 const K_ILAN_DURUM = { yeni: "Yeni", incelendi: "İncelendi", hazirlaniyor: "Hazırlanıyor", hazir: "Hazır", basvuruldu: "Başvuruldu",
   olumsuz: "Olumsuz", olumlu: "Olumlu", elendi: "Elendi" };
@@ -123,6 +125,8 @@ async function kLoadTab(force) {
     if (K.tab === "cv") { K.ciktilar = (await kApi("/ciktilar")).ciktilar; }
     if (K.tab === "projeler" && (force || !K.kb)) K.kb = await kApi("/kb");
     if (K.tab === "firsatlar") K.firsatlar = await kApi("/firsatlar");
+    if (K.tab === "sirketler") K.sirketler = (await kApi("/sirketler")).sirketler;
+    if (K.tab === "kisiler") { K.kisiler = (await kApi("/kisiler")).kisiler; if (!K.sirketler) K.sirketler = (await kApi("/sirketler")).sirketler; }
   } catch (e) { K.err = e.message; }
   kRender();
 }
@@ -141,7 +145,8 @@ function kRender() {
     return;
   }
   if (K.err) { body.innerHTML = `<div class="card empty">Okunamadı: ${esc(K.err)}</div>`; return; }
-  ({ ilanlar: kRenderIlanlar, basvurular: kRenderBasvurular, cv: kRenderCv, projeler: kRenderKb, firsatlar: kRenderFirsatlar })[K.tab]();
+  ({ ilanlar: kRenderIlanlar, basvurular: kRenderBasvurular, cv: kRenderCv, projeler: kRenderKb, firsatlar: kRenderFirsatlar,
+     sirketler: kRenderSirketler, kisiler: kRenderKisiler })[K.tab]();
 }
 
 /* ---------- status bar ---------- */
@@ -732,4 +737,99 @@ function kRenderFirsatlar() {
   $("#kff").onchange = (e) => { K.ff = e.target.value; kRenderFirsatlar(); };
   if ($("#kfk")) $("#kfk").onchange = (e) => { K.fk = e.target.value; kRenderFirsatlar(); };
   if ($("#kfp")) $("#kfp").onchange = (e) => { K.fPast = e.target.checked; kRenderFirsatlar(); };
+}
+
+
+/* ---------- Şirket ağı (Sirketler/ notes: ilan.sirket, ilan.ice_aktar) ---------- */
+const kLink = (u, label) => (u && /^https?:\/\//.test(u) ? `<a class="k-link" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(label || u.replace(/^https?:\/\/(www\.)?/, "").slice(0, 48))} ↗</a>` : "");
+function kRenderSirketler() {
+  const body = $("#k-body");
+  const list = K.sirketler;
+  if (!list) { body.innerHTML = `<div class="card empty">Yükleniyor…</div>`; return; }
+  if (!list.length) {
+    body.innerHTML = `<div class="card empty k-empty-big"><div class="k-empty-ico">🕸️</div><b>Henüz şirket ağı yok</b>
+      <p>Claude ya da yerel modelde <code>sirket_agi(sirket="…")</code> aracı ya da araştırma raporunun içe aktarılması
+      (<code>python -m ilan.ice_aktar</code>) kasada <code>Sirketler/</code> notlarını oluşturur.</p></div>`;
+    return;
+  }
+  K.sq = K.sq || ""; K.str = !!K.str; K.stas = !!K.stas;
+  const bySlug = Object.fromEntries(list.map((x) => [x.slug, x]));
+  const q = K.sq.toLocaleLowerCase("tr");
+  const shown = list.filter((x) => (!K.str || x.turkiye_baglantisi) && (K.stas || !x.taslak)
+    && (!q || [x.ad, x.ulke, x.merkez, x.tur_sirket, x.turkiye_baglantisi].join(" ").toLocaleLowerCase("tr").includes(q)));
+  const draftN = list.filter((x) => x.taslak).length;
+  const sel = K.ssel && bySlug[K.ssel] ? bySlug[K.ssel] : null;
+  const card = (x) => {
+    const rel = (x.iliskili || []).map((r) => {
+      const ay = (x.iliskili_ayrinti || []).find((a) => a.ad === r.ad) || {};
+      const flag = ay.isaret ? ` <span class="warntxt small">(${esc(ay.isaret)})</span>` : "";
+      const label = ay.iliski ? ` <span class="faint small">${esc(ay.iliski)}</span>` : "";
+      return (bySlug[r.slug] ? `<a href="#" class="k-rel" data-s="${esc(r.slug)}">${esc(r.ad)}</a>` : `<span>${esc(r.ad)}</span>`) + label + flag;
+    });
+    return `<div class="card k-pcard${x.slug === K.ssel ? " k-sel" : ""}" data-s="${esc(x.slug)}">
+      <div class="row">${x.tur_sirket ? `<span class="chip">${esc(x.tur_sirket)}</span>` : ""}${x.turkiye_baglantisi ? `<span class="k-st k-st-yeni">🇹🇷 Türkiye bağlantısı</span>` : ""}${x.taslak ? `<span class="k-st">taslak</span>` : ""}${x.dogrulanmadi ? `<span class="k-st warntxt">doğrulanmadı</span>` : ""}</div>
+      <b>${esc(x.ad || x.slug)}</b>
+      <div class="muted small">${esc([x.merkez || x.ulke, x.sektor].filter(Boolean).join(" · "))}</div>
+      ${x.turkiye_baglantisi ? `<div class="small">${esc(x.turkiye_baglantisi)}</div>` : ""}
+      ${x.uzaktan ? `<div class="small">Uzaktan: ${esc(x.uzaktan)}${x.uzaktan_notu ? ` <span class="faint">— ${esc(x.uzaktan_notu)}</span>` : ""}</div>` : ""}
+      ${x.arastirma_notu ? `<div class="faint small k-pdesc">${esc(x.arastirma_notu)}</div>` : ""}
+      ${rel.length ? `<div class="small"><span class="faint">İlişkili:</span> ${rel.join(" · ")}</div>` : ""}
+      <div class="row small">${kLink(x.kariyer_sayfasi, "Kariyer sayfası")}${kLink(x.web, "Web")}${x.ats ? `<span class="chip" title="Herkese açık ATS panosu">${esc(x.ats)}${x.taramaya_ekle ? " · taranıyor" : ""}</span>` : ""}</div>
+      ${(x.kaynaklar || []).length ? `<div class="faint small">Kaynak: ${[].concat(x.kaynaklar).slice(0, 3).map((u) => kLink(u)).join(" ")}</div>` : ""}
+      <div class="row small"><a href="#" class="k-people" data-s="${esc(x.slug)}">Kişiler →</a></div>
+    </div>`;
+  };
+  body.innerHTML = `
+    <div class="row" style="margin-bottom:12px"><input id="ksq" placeholder="Şirket, ülke, şehir ara" value="${esc(K.sq)}" style="min-width:220px">
+      <label class="inline"><input type="checkbox" id="kstr"${K.str ? " checked" : ""}> Yalnız Türkiye bağlantılı</label>
+      ${draftN ? `<label class="inline"><input type="checkbox" id="kstas"${K.stas ? " checked" : ""}> Taslak notlar (${draftN})</label>` : ""}
+      <span class="faint">${shown.length} şirket · ilişkiye tıkla, o şirkete git · kaynaklar kamuya açık sayfalar</span></div>
+    ${sel ? `<div class="k-projects" style="margin-bottom:12px">${card(sel)}</div><div class="faint small" style="margin-bottom:8px">Tüm şirketler:</div>` : ""}
+    <div class="k-projects">${shown.map(card).join("")}</div>`;
+  $("#ksq").oninput = (e) => { K.sq = e.target.value; const pos = e.target.selectionStart; kRenderSirketler(); const i = $("#ksq"); i.focus(); i.setSelectionRange(pos, pos); };
+  $("#kstr").onchange = (e) => { K.str = e.target.checked; kRenderSirketler(); };
+  if ($("#kstas")) $("#kstas").onchange = (e) => { K.stas = e.target.checked; kRenderSirketler(); };
+  $$("#k-body .k-rel").forEach((a) => { a.onclick = (e) => { e.preventDefault(); K.ssel = a.dataset.s; if (bySlug[K.ssel]?.taslak) K.stas = true; kRenderSirketler(); window.scrollTo(0, 0); }; });
+  $$("#k-body .k-people").forEach((a) => { a.onclick = (e) => { e.preventDefault(); K.kp = a.dataset.s; kTab("kisiler"); }; });
+}
+
+/* ---------- Kişiler (Kisiler/ notes: ilan.kisi, ilan.ice_aktar) ---------- */
+function kRenderKisiler() {
+  const body = $("#k-body");
+  const list = K.kisiler;
+  if (!list) { body.innerHTML = `<div class="card empty">Yükleniyor…</div>`; return; }
+  if (!list.length) {
+    body.innerHTML = `<div class="card empty k-empty-big"><div class="k-empty-ico">🧑‍💼</div><b>Henüz kişi yok</b>
+      <p>Claude ya da yerel modelde <code>kisi_ara(sirket="…")</code> / <code>kisi_kaydet(…)</code> araçları kasada
+      <code>Kisiler/</code> notlarını oluşturur. Yalnız kamuya açık mesleki bilgi tutulur.</p></div>`;
+    return;
+  }
+  const norm = (s) => String(s || "").toLocaleLowerCase("tr").replace(/\s*\(.*\)$/, "").trim();
+  const comps = K.sirketler || [];
+  const compName = (slug) => (comps.find((c) => c.slug === slug) || {}).ad;
+  const want = K.kp ? norm(compName(K.kp) || K.kp) : "";
+  const firms = [...new Set(list.map((x) => x.sirket).filter(Boolean))].sort((a, b) => a.localeCompare(b, "tr"));
+  K.kq = K.kq || "";
+  const q = K.kq.toLocaleLowerCase("tr");
+  const shown = list.filter((x) => (!want || norm(x.sirket).startsWith(want) || want.startsWith(norm(x.sirket)) || x.sirket_slug === K.kp)
+    && (!q || [x.ad, x.rol, x.sirket, x.neden].join(" ").toLocaleLowerCase("tr").includes(q)));
+  body.innerHTML = `
+    <div class="row" style="margin-bottom:12px">
+      <select id="kkp"><option value="">Şirket: hepsi</option>${firms.map((f) => `<option value="${esc(f)}"${want && norm(f) === want ? " selected" : ""}>${esc(f)}</option>`).join("")}</select>
+      <input id="kkq" placeholder="Ad, rol ara" value="${esc(K.kq)}">
+      <span class="faint">${shown.length} kişi · yalnız kamuya açık mesleki bilgi · mesaj gönderilmez, taslağı kopyalayıp kendin gönderirsin</span></div>
+    <div class="k-projects">${shown.map((x, i) => `<div class="card k-pcard">
+      <div class="row">${x.durum && x.durum !== "yeni" ? `<span class="k-st">${esc(x.durum)}</span>` : ""}${x.turkiye_baglantisi ? `<span class="k-st k-st-yeni" title="${esc(x.turkiye_baglantisi)}">🇹🇷</span>` : ""}${x.arastirma ? `<span class="chip">araştırma</span>` : ""}${x.guncellik ? `<span class="faint small">${esc(x.guncellik)}</span>` : ""}</div>
+      <b>${esc(x.ad || "")}</b>
+      <div class="muted small">${esc(x.rol || "")}${x.sirket ? ` · ${x.sirket_slug && comps.some((c) => c.slug === x.sirket_slug) ? `<a href="#" class="k-comp" data-s="${esc(x.sirket_slug)}">${esc(x.sirket)}</a>` : esc(x.sirket)}` : ""}</div>
+      ${x.neden ? `<div class="small k-pdesc">${esc(x.neden)}</div>` : ""}
+      ${x.kanal_notu ? `<div class="faint small">${esc(x.kanal_notu)}</div>` : ""}
+      <div class="row small">${(x.kanal || []).map((u) => kLink(u)).join("")}${kLink(x.kaynak, "Kaynak")}</div>
+      ${x.taslaklar ? `<details class="small"><summary>Mesaj taslağı (gönderilmedi)</summary><pre class="k-draft">${esc(x.taslaklar)}</pre>
+        <button class="small k-copy" data-i="${i}">Kopyala</button></details>` : `<div class="faint small">Taslak yok — <code>outreach_taslak(kisi="${esc(x.slug)}")</code></div>`}
+    </div>`).join("")}</div>`;
+  $("#kkp").onchange = (e) => { const v = e.target.value; const c = comps.find((s) => norm(s.ad) === norm(v)); K.kp = v ? (c ? c.slug : v) : ""; kRenderKisiler(); };
+  $("#kkq").oninput = (e) => { K.kq = e.target.value; const pos = e.target.selectionStart; kRenderKisiler(); const i = $("#kkq"); i.focus(); i.setSelectionRange(pos, pos); };
+  $$("#k-body .k-copy").forEach((b) => { b.onclick = () => copyText(shown[+b.dataset.i].taslaklar, b); });
+  $$("#k-body .k-comp").forEach((a) => { a.onclick = (e) => { e.preventDefault(); K.ssel = a.dataset.s; kTab("sirketler"); }; });
 }

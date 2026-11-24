@@ -622,6 +622,54 @@ def opportunities() -> list[dict]:
     return out
 
 
+# ---- company network and people (Sirketler/, Kisiler/; written by ilan.sirket, ilan.kisi, ilan.ice_aktar) --------
+
+_COMPANY_KEYS = ("ad", "tur_sirket", "sektor", "ulke", "merkez", "web", "uzaktan", "uzaktan_notu", "turkiye_baglantisi",
+                 "kariyer_sayfasi", "ats", "taramaya_ekle", "kaynaklar", "arastirma", "taslak", "dogrulanmadi",
+                 "arastirma_notu", "guncelleme")
+_WIKI_SIRKET = re.compile(r"\[\[(?:Sirketler/)?([^\]|#]+)(?:\|([^\]]*))?\]\]")
+_NOT_A_CHANNEL = re.compile(r"(?i)^(mailto:|tel:|sms:)|@[\w-]+\.[a-z]{2,}$")
+
+
+def companies() -> list[dict]:
+    """Sirketler/ notes: Turkey-connected ones first, drafts (stubs) last."""
+    out = []
+    for p, fm, _body in _notes("Sirketler"):
+        if fm.get("tur") not in (None, "sirket"):
+            continue
+        d = {k: _jsonable(fm.get(k)) for k in _COMPANY_KEYS if fm.get(k) not in (None, "", [])}
+        d["slug"] = p.stem
+        rel = []
+        for x in fm.get("iliskili") or []:
+            m = _WIKI_SIRKET.search(str(x))
+            if m:
+                rel.append({"slug": m.group(1).strip(), "ad": (m.group(2) or m.group(1)).strip()})
+        d["iliskili"] = rel
+        d["iliskili_ayrinti"] = _jsonable([x for x in fm.get("iliskili_ayrinti") or [] if isinstance(x, dict)])
+        out.append(d)
+    out.sort(key=lambda x: (not x.get("turkiye_baglantisi"), bool(x.get("taslak")), str(x.get("ad", "")).lower()))
+    return out
+
+
+def people() -> list[dict]:
+    """Kisiler/ notes: public professional information only (the notes hold no personal e-mail/phone; channels that look
+    like one are dropped here too). Outreach drafts are shown read-only; nothing is ever sent from the panel."""
+    out = []
+    for p, fm, body in _notes("Kisiler"):
+        if fm.get("tur") not in (None, "kisi"):
+            continue
+        sirket = _WIKI_SIRKET.search(str(fm.get("sirket", "")))
+        kanal = [str(k) for k in (fm.get("kanal") or []) if str(k).startswith("http") and not _NOT_A_CHANNEL.search(str(k))]
+        out.append({"slug": p.stem, "ad": fm.get("ad"), "rol": fm.get("rol"), "neden": fm.get("neden"),
+                    "sirket": (sirket.group(2) or sirket.group(1)).strip() if sirket else str(fm.get("sirket") or ""),
+                    "sirket_slug": sirket.group(1).strip() if sirket else None, "kanal": kanal,
+                    "kanal_notu": fm.get("kanal_notu"), "kaynak": fm.get("kaynak"), "guncellik": fm.get("guncellik"),
+                    "turkiye_baglantisi": fm.get("turkiye_baglantisi"), "durum": fm.get("durum"),
+                    "arastirma": bool(fm.get("arastirma")), "taslaklar": _section(body, "Mesaj taslakları") or None})
+    out.sort(key=lambda x: (str(x.get("sirket") or "").lower(), str(x.get("ad") or "").lower()))
+    return out
+
+
 # ---- status --------------------------------------------------------------------------------
 
 def _service_info() -> dict | None:
@@ -686,7 +734,8 @@ def status() -> dict:
             "mcp": {"calisiyor": mcp is not None, "port": port,
                     "basliyor": mcp is None and now - _starting.get("mcp", 0) < 40},
             "tarama": last_scan(), "kb_uretim": _kb_raw().get("uretim"),
-            "firsat_klasoru": (vault() / "Firsatlar").is_dir()}
+            "firsat_klasoru": (vault() / "Firsatlar").is_dir(), "sirket_klasoru": (vault() / "Sirketler").is_dir(),
+            "kisi_klasoru": (vault() / "Kisiler").is_dir()}
 
 
 _start_lock = threading.Lock()

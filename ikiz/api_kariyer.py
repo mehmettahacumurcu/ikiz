@@ -74,6 +74,20 @@ async def opportunities():
     return {"firsatlar": await asyncio.to_thread(kariyer.opportunities), "klasor": st.get("firsat_klasoru", False)}
 
 
+@router.get("/sirketler")
+async def companies():
+    """Company network (Sirketler/ notes in the vault)."""
+    _need()
+    return {"sirketler": await asyncio.to_thread(kariyer.companies)}
+
+
+@router.get("/kisiler")
+async def people():
+    """People one could reach (Kisiler/ notes): public professional info, read-only drafts; nothing is sent."""
+    _need()
+    return {"kisiler": await asyncio.to_thread(kariyer.people)}
+
+
 @router.post("/baslat")
 async def start(body: dict):
     _need()

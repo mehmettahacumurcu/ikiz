@@ -157,3 +157,10 @@ ul.k-y li span, ul.k-r li span { color: var(--muted); }
   .k-kbtop { grid-template-columns: 1fr; }
   .k-board { grid-template-columns: repeat(2, minmax(220px, 1fr)); }
 }
+
+/* Şirket ağı / Kişiler */
+.k-sel { outline: 2px solid var(--info); }
+.k-rel, .k-people, .k-comp { color: var(--info); text-decoration: none; }
+.k-rel:hover, .k-people:hover, .k-comp:hover { text-decoration: underline; }
+.k-draft { white-space: pre-wrap; max-height: 260px; overflow: auto; background: rgba(127, 127, 127, .08); padding: 8px;
+  border-radius: 6px; font-size: 12px; }
