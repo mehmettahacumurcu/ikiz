@@ -315,7 +315,8 @@ def _applications_by_listing() -> dict[str, dict]:
             continue
         st = _wikilink_stem(fm.get("ilan"))
         if st:
-            out[st] = {"slug": p.stem, "durum": fm.get("durum"), "mod": fm.get("mod")}
+            out[st] = {"slug": p.stem, "durum": fm.get("durum"), "mod": fm.get("mod"),
+                       "tarih_gonderim": _jsonable(fm.get("tarih_gonderim"))}
     return out
 
 
@@ -466,6 +467,16 @@ def _project_slugs(src) -> list[str]:
 
 WAITING = {"kullanici-gonderdi", "yanit-bekleniyor"}
 OPEN = {"hazirlaniyor", "form-dolduruldu"}
+IN_PROCESS = {"odev", "mulakat", "teklif"}
+
+
+def email_status() -> dict:
+    """Last read-only Gmail scan for application emails (basvuru/eposta.py writes data/basvuru-eposta.json)."""
+    try:
+        d = json.loads((repo() / "data" / "basvuru-eposta.json").read_text(encoding="utf-8"))
+        return {k: d.get(k) for k in ("son", "not", "gmail", "llm")}
+    except (OSError, ValueError):
+        return {"son": None, "not": "Gmail kurulmadı", "gmail": False}
 FOLLOW_UP_DAYS = 7
 
 
@@ -484,8 +495,12 @@ def applications() -> dict:
                 ifm = {}
         hist = [ln[2:].strip() for ln in _section(body, "Geçmiş").splitlines() if ln.startswith("- ")]
         d = {k: _jsonable(fm.get(k)) for k in ("sirket", "baslik", "mod", "durum", "tarih_hazirlik", "tarih_gonderim",
-                                                "sonraki_adim", "hatirlatma", "uygunluk", "url", "notlar")}
-        d.update(slug=p.stem, ilan=stem, gecmis=hist[-12:],
+                                                "sonraki_adim", "hatirlatma", "uygunluk", "url", "notlar", "kaynak")}
+        events = [{k: _jsonable(e.get(k)) for k in ("tarih", "tur", "ozet", "kaynak")}
+                  for e in (fm.get("olaylar") or []) if isinstance(e, dict)]
+        d.update(slug=p.stem, ilan=stem, gecmis=hist[-12:], olaylar=events[-30:],
+                 onay_bekliyor=bool(fm.get("onay_bekliyor")), on_yazi=fm.get("on_yazi") and str(fm.get("on_yazi")),
+                 ilan_klasor="Firsatlar" if "Firsatlar/" in str(fm.get("ilan") or "") else "Ilanlar",
                  sirket=d["sirket"] or ifm.get("sirket"), baslik=d["baslik"] or ifm.get("baslik"),
                  son_basvuru=_jsonable(fm.get("son_basvuru") or ifm.get("son_basvuru")),
                  cv=_wikilink_stem(fm.get("cv")) and str(fm.get("cv")))
@@ -510,10 +525,15 @@ def applications() -> dict:
             if st == "form-dolduruldu":
                 rem.append({"basvuru": p.stem, "etiket": label, "tur": "gonderilmedi",
                             "mesaj": "Form dolduruldu ama 'Gönderdim' işaretlenmedi. Gönderdiysen işaretle."})
-        elif st == "mulakat":
-            rem.append({"basvuru": p.stem, "etiket": label, "tur": "mulakat", "mesaj": "Mülakat aşaması"})
+        elif st in IN_PROCESS:
+            rem.append({"basvuru": p.stem, "etiket": label, "tur": st,
+                        "mesaj": {"mulakat": "Görüşme aşaması", "odev": "Ödev/test bekliyor",
+                                  "teklif": "Teklif geldi: değerlendir ve yanıtla"}[st]})
+        if d["onay_bekliyor"]:
+            rem.append({"basvuru": p.stem, "etiket": label, "tur": "onay",
+                        "mesaj": "E-postadan bulundu: bu başvuruyu sen mi gönderdin?"})
     lst.sort(key=lambda x: str(x.get("tarih_gonderim") or x.get("tarih_hazirlik") or ""), reverse=True)
-    return {"basvurular": lst, "hatirlatmalar": rem}
+    return {"basvurular": lst, "hatirlatmalar": rem, "eposta": email_status()}
 
 
 # ---- outputs (CV files) ----------------------------------------------------------------------
@@ -602,11 +622,13 @@ def knowledge() -> dict:
 def opportunities() -> list[dict]:
     out = []
     today = dt.date.today()
+    apps = _applications_by_listing()
     for p, fm, body in _notes("Firsatlar"):
         if fm.get("tur") not in (None, "firsat"):
             continue
         d = {k: _jsonable(v) for k, v in fm.items() if not isinstance(v, (dict,)) or k == "alanlar"}
         d["slug"] = p.stem
+        d["basvuru"] = apps.get(p.stem)
         last = _date(fm.get("son_basvuru"))
         d["kalan_gun"] = (last - today).days if last else None
         if not d.get("ozet"):
@@ -775,9 +797,10 @@ def start(which: str) -> dict:
 # ---- the application service (actions) -------------------------------------------------------
 
 # the only service endpoints the panel can reach; none of them submits anything (servis.py)
-GET_PATHS = {"tarayici", "kopyalanacaklar", "is", "gunluk"}
-POST_PATHS = {"ilan_ekle", "hazirla", "doldur", "bu_sayfa", "gonderdim", "durum"}
-USER_STATES = {"yanit-bekleniyor", "mulakat", "olumsuz", "olumlu"}  # "kullanici-gonderdi" only via gonderdim
+GET_PATHS = {"tarayici", "kopyalanacaklar", "is", "gunluk", "gecmis"}
+POST_PATHS = {"ilan_ekle", "hazirla", "doldur", "bu_sayfa", "gonderdim", "durum", "basvurdum", "onay", "olay"}
+# "kullanici-gonderdi" only via gonderdim / basvurdum (the user's own statement)
+USER_STATES = {"yanit-bekleniyor", "odev", "mulakat", "teklif", "olumsuz", "olumlu", "vazgecildi"}
 
 
 def service(method: str, path: str, body: dict | None = None, params: dict | None = None, timeout: float = 30):

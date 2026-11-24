@@ -4,7 +4,8 @@
    Tabs: İlanlar, Başvurular, CV, Projeler ve beceriler, Fırsatlar, Şirket ağı, Kişiler (read-only: the panel never sends
    a message or opens LinkedIn by itself; outreach drafts are only shown and copied). A status bar shows the assistant's services
    and the last listing scan. Nothing here submits an application: "Formu doldur" opens the page in the
-   assistant's own browser window and stops; "Gönderdim" only records what the user says they did. */
+   assistant's own browser window and stops; "Gönderdim" / "Başvurdum" only record what the user says they did.
+   Application e-mails (confirmations, interviews, rejections...) are read by the assistant from Gmail, read-only. */
 
 const K = {
   tab: "ilanlar", pc: null, pcAt: 0, durum: null, durumAt: 0,
@@ -22,7 +23,14 @@ const K_TUR = { staj: "Staj", "yeni-mezun": "Yeni mezun", "yari-zamanli": "Yarı
 const K_ILAN_DURUM = { yeni: "Yeni", incelendi: "İncelendi", hazirlaniyor: "Hazırlanıyor", hazir: "Hazır", basvuruldu: "Başvuruldu",
   olumsuz: "Olumsuz", olumlu: "Olumlu", elendi: "Elendi" };
 const K_BAS_DURUM = { hazirlaniyor: "Hazırlanıyor", "form-dolduruldu": "Form dolduruldu (gönderilmedi)",
-  "kullanici-gonderdi": "Gönderildi (sen)", "yanit-bekleniyor": "Yanıt bekleniyor", mulakat: "Mülakat", olumsuz: "Olumsuz", olumlu: "Olumlu" };
+  "kullanici-gonderdi": "Gönderildi (sen)", "yanit-bekleniyor": "Yanıt bekleniyor", odev: "Ödev / test", mulakat: "Görüşme",
+  teklif: "Teklif", olumsuz: "Ret", olumlu: "Kabul", vazgecildi: "Vazgeçildi" };
+// states the user can move an application to from the panel ("Gönderildi" only via Başvurdum / Gönderdim)
+const K_USER_STATES = ["yanit-bekleniyor", "odev", "mulakat", "teklif", "olumsuz", "olumlu", "vazgecildi"];
+const K_OLAY = { "kullanici-gonderdi": "Gönderildi", onay: "Onay", odev: "Ödev", mulakat: "Görüşme", teklif: "Teklif",
+  olumsuz: "Ret", olumlu: "Kabul", vazgecildi: "Vazgeçildi", guncelleme: "Bildirim", belirsiz: "?", not: "Not",
+  "yanit-bekleniyor": "Bekleniyor", hazirlaniyor: "Hazırlık", "form-dolduruldu": "Form" };
+const K_KAYNAK = { kullanici: "sen", eposta: "e-posta", asistan: "asistan" };
 const K_ALAN = { "ai-ml": "Yapay zekâ / ML", llm: "LLM", "ses-isleme": "Ses işleme", "goruntu-3d": "Görüntü / 3B", mlops: "MLOps",
   "oyun-gelistirme": "Oyun geliştirme", backend: "Backend", web: "Web", masaustu: "Masaüstü", sistem: "Sistem", veri: "Veri",
   otomasyon: "Otomasyon", donanim: "Donanım", algoritma: "Algoritma" };
@@ -346,6 +354,7 @@ function kRenderDetay() {
         <button class="primary" data-act="hazirla" ${busy || !svc ? "disabled" : ""} title="${esc(noSvc || "CV (TR/EN, PDF+DOCX), ön yazı ve form cevapları Ciktilar klasörüne yazılır. Hiçbir şey gönderilmez.")}">Sadece hazırla</button>
         <button data-act="doldur" ${busy || !svc || !x.doldurulabilir ? "disabled" : ""} title="${esc(fillWhy || "Başvuru sayfası başvuru asistanının kendi tarayıcı penceresinde açılır ve doldurulur. GÖNDERMEZ: gönder düğmesine sen basarsın.")}">Formu doldur ↗</button>
         <button data-act="cevaplar" ${svc ? "" : "disabled"} title="${esc(noSvc || "Elle doldurma (ör. LinkedIn Easy Apply) için tek tıkla kopyalanacak cevaplar")}">Cevaplar</button>
+        ${kAppliedBtn(x.slug, `${x.sirket || ""} — ${x.baslik || ""}`, x.basvuru, svc)}
         <button data-act="klasor" ${files.length ? "" : "disabled"} title="${files.length ? `Ciktilar klasörünü ${esc(K.pc)}'de Gezgin'de açar` : "Henüz çıktı yok; önce 'Sadece hazırla'"}">Klasörü aç</button>
         ${pdfs.length ? `<a class="k-link" href="${kHash("cv", x.slug)}">CV önizleme →</a>` : ""}
         <span class="spacer"></span>
@@ -373,6 +382,7 @@ function kRenderDetay() {
       ${x.metin ? `<details class="k-sec"><summary>İlan metni</summary><div class="k-text">${esc(x.metin)}</div></details>` : ""}
     </div>`;
   $$("#k-detail [data-act]").forEach((b) => (b.onclick = () => kAct(b.dataset.act, x, b)));
+  kBindApplied("#k-detail");
   kBindJob(x.slug);
 }
 
@@ -478,6 +488,69 @@ async function kMarkSent(basvuru, label) {
   await kLoadTab(true);
 }
 
+/* "Başvurdum": the user applied by themself (company site, e-mail, Easy Apply...). Records only; sends nothing. */
+const K_SENT = ["kullanici-gonderdi", "yanit-bekleniyor", "odev", "mulakat", "teklif", "olumsuz", "olumlu", "vazgecildi"];
+function kAppliedBtn(hedef, label, app, svc) {
+  if (app && K_SENT.includes(app.durum)) {
+    return `<span class="chip" title="${esc(K_BAS_DURUM[app.durum] || app.durum)}">✓ Başvuruldu${app.tarih_gonderim ? ` ${esc(kDate(app.tarih_gonderim))}` : ""}</span>`;
+  }
+  return `<button class="sm" data-applied="${esc(hedef)}" data-label="${esc(label)}" ${svc ? "" : "disabled title='Başvuru servisi kapalı'"}
+    title="Başvuruyu kendin yaptıysan (şirket sitesi, e-posta, Easy Apply…) kaydet. Hiçbir şey göndermez.">Başvurdum…</button>`;
+}
+function kBindApplied(root) {
+  $$(`${root} [data-applied]`).forEach((b) => (b.onclick = () => kApplied(b.dataset.applied, b.dataset.label)));
+}
+// reads the dialog's fields when it closes (kModal resolves after "close")
+function kOnClose(read) {
+  let v = null;
+  $("#k-dialog").addEventListener("close", () => { v = read(); }, { once: true });
+  return () => v;
+}
+async function kApplied(hedef, label) {
+  const today = new Date().toISOString().slice(0, 10);
+  const p = kModal("Başvurdum", `<p><b>${esc(label || hedef)}</b> başvurusunu kendin yaptın mı?</p>
+    <label class="small">Tarih <input type="date" id="kap-t" value="${today}" max="${today}"></label>
+    <textarea id="kap-n" rows="2" placeholder="Not (isteğe bağlı): nereden başvurdun, hangi CV…" style="width:100%;margin-top:8px"></textarea>
+    <p class="faint small">Bu düğme hiçbir şey göndermez. Kayda "gönderildi (sen)", tarih ve varsa kullanılan CV / ön yazı yazılır;
+    7 gün sonrası için takip hatırlatması kurulur. Şirketten gelen e-postalar (Gmail bağlıysa) sonra kendiliğinden işlenir.</p>`,
+  [["Vazgeç", null], ["Evet, başvurdum", "evet", "primary"]]);
+  const oku = kOnClose(() => ({ tarih: $("#kap-t")?.value || today, not: $("#kap-n")?.value.trim() || "" }));
+  if (!(await p)) return;
+  const v = oku() || { tarih: today, not: "" };
+  try {
+    await kPost("/basvurdum", { hedef, tarih: v.tarih, not: v.not });
+    toast("Kaydedildi", "Başvuruldu (sen); 7 gün sonra takip hatırlatması.", "info", kM());
+  } catch (e) { toast("Kaydedilemedi", e.message, "error", kM(), { sticky: true }); }
+  K.basvurular = null; K.firsatlar = null; delete K.detay[hedef];
+  await kLoadIlanlar().catch(() => {});
+  await kLoadTab(true);
+  if (K.sel === hedef) kSelect(hedef);
+}
+async function kState(basvuru, durum) {
+  const p = kModal(`Durum: ${K_BAS_DURUM[durum] || durum}`, `<textarea id="kst-n" rows="2" placeholder="Not (isteğe bağlı): görüşme tarihi, ödev süresi…" style="width:100%"></textarea>`,
+    [["Vazgeç", null], ["Kaydet", "ok", "primary"]]);
+  const oku = kOnClose(() => $("#kst-n")?.value.trim() || "");
+  if (!(await p)) return false;
+  try { await kPost("/durum", { basvuru, durum, not: oku() || "" }); toast("Durum güncellendi", K_BAS_DURUM[durum], "info", kM()); }
+  catch (e) { toast("Güncellenemedi", e.message, "error", kM()); }
+  return true;
+}
+async function kNote(basvuru) {
+  const p = kModal("Not ekle", `<textarea id="kno-n" rows="3" style="width:100%" placeholder="Ör. İK ile telefonda konuştum"></textarea>`,
+    [["Vazgeç", null], ["Ekle", "ok", "primary"]]);
+  const oku = kOnClose(() => $("#kno-n")?.value.trim() || "");
+  if (!(await p)) return;
+  const n = oku();
+  if (!n) return;
+  try { await kPost("/olay", { basvuru, not: n }); } catch (e) { toast("Eklenemedi", e.message, "error", kM()); }
+  await kLoadTab(true);
+}
+async function kConfirm(basvuru, yes) {
+  try { await kPost("/onay", { basvuru, ben_gonderdim: yes }); toast(yes ? "Onaylandı" : "Vazgeçildi olarak işaretlendi", "", "info", kM()); }
+  catch (e) { toast("Kaydedilemedi", e.message, "error", kM()); }
+  await kLoadTab(true);
+}
+
 // the service saw a thank-you page in its window: ask, never mark by itself
 function kSentQuestion() {
   const t = K.durum?.tarayici;
@@ -545,8 +618,8 @@ async function kAddIlan() {
 const K_COLS = [
   ["Gönderilmeyi bekleyenler", ["hazirlaniyor", "form-dolduruldu"]],
   ["Yanıt bekleniyor", ["kullanici-gonderdi", "yanit-bekleniyor"]],
-  ["Mülakat", ["mulakat"]],
-  ["Sonuçlananlar", ["olumsuz", "olumlu"]],
+  ["Süreçte (ödev / görüşme / teklif)", ["odev", "mulakat", "teklif"]],
+  ["Sonuçlananlar", ["olumsuz", "olumlu", "vazgecildi"]],
 ];
 
 function kRenderBasvurular() {
@@ -557,28 +630,35 @@ function kRenderBasvurular() {
   const rem = d.hatirlatmalar || [];
   const card = (b) => {
     const open = ["hazirlaniyor", "form-dolduruldu"].includes(b.durum);
-    const after = ["kullanici-gonderdi", "yanit-bekleniyor", "mulakat", "olumsuz", "olumlu"].includes(b.durum);
+    const after = !open;
+    const ev = b.olaylar || [];
     const dates = [b.tarih_hazirlik && `hazırlık ${kDate(b.tarih_hazirlik)}`, b.tarih_gonderim && `gönderim ${kDate(b.tarih_gonderim)}`,
       b.hatirlatma && `hatırlatma ${kDate(b.hatirlatma)}`, b.son_basvuru && `son başvuru ${kDate(b.son_basvuru)}`].filter(Boolean);
     return `<div class="k-bcard k-st-${esc(b.durum || "")}">
       <div class="row"><b>${esc(b.sirket || "")}</b>${b.uygunluk != null ? kFit(b.uygunluk) : ""}</div>
       <div>${esc(b.baslik || b.slug)}</div>
-      <div class="faint small">${esc(K_BAS_DURUM[b.durum] || b.durum || "")} · ${esc(b.mod === "doldur-ben-gondereyim" ? "doldursun, ben göndereyim" : "sadece hazırla")}</div>
+      <div class="faint small">${esc(K_BAS_DURUM[b.durum] || b.durum || "")} · ${esc({ "doldur-ben-gondereyim": "doldursun, ben göndereyim", "sadece-hazirla": "sadece hazırla", "kullanici-kendisi": "kendin başvurdun" }[b.mod] || b.mod || "")}${b.kaynak === "eposta" ? " · e-postadan" : ""}</div>
+      ${b.onay_bekliyor ? `<div class="banner k-ask-sent small"><span>E-postadan bulundu. Bu başvuruyu sen mi gönderdin?</span>
+        <button class="sm primary" data-confirm="${esc(b.slug)}" data-yes="1" ${svc ? "" : "disabled"}>Evet</button><button class="sm" data-confirm="${esc(b.slug)}" ${svc ? "" : "disabled"}>Hayır</button></div>` : ""}
       ${dates.length ? `<div class="faint small">${esc(dates.join(" · "))}</div>` : ""}
       ${b.sonraki_adim ? `<div class="small k-next">→ ${esc(b.sonraki_adim)}</div>` : ""}
       <div class="row k-bacts">
-        ${open ? `<button class="sm" data-sent="${esc(b.slug)}" ${svc ? "" : "disabled title='Başvuru servisi kapalı'"}>Gönderdim…</button>` : ""}
-        ${after ? `<select class="sm" data-state="${esc(b.slug)}" ${svc ? "" : "disabled title='Başvuru servisi kapalı'"}>
-          <option value="">Durumu değiştir…</option>${["yanit-bekleniyor", "mulakat", "olumsuz", "olumlu"].filter((s) => s !== b.durum).map((s) => `<option value="${s}">${esc(K_BAS_DURUM[s])}</option>`).join("")}</select>` : ""}
+        ${open ? `<button class="sm" data-applied="${esc(b.slug)}" data-label="${esc(`${b.sirket || ""} — ${b.baslik || ""}`)}" ${svc ? "" : "disabled title='Başvuru servisi kapalı'"}>Başvurdum…</button>` : ""}
+        <select class="sm" data-state="${esc(b.slug)}" ${svc ? "" : "disabled title='Başvuru servisi kapalı'"}>
+          <option value="">Durumu değiştir…</option>${K_USER_STATES.filter((s) => s !== b.durum && (after || s === "vazgecildi")).map((s) => `<option value="${s}">${esc(K_BAS_DURUM[s])}</option>`).join("")}</select>
+        <button class="sm ghost" data-note="${esc(b.slug)}" ${svc ? "" : "disabled"}>Not…</button>
         ${b.ilan ? `<a class="k-link" href="${kHash("ilanlar", b.ilan)}">İlan</a><a class="k-link" href="${kHash("cv", b.ilan)}">CV</a>` : ""}
       </div>
-      ${b.gecmis?.length ? `<details><summary class="faint small">Geçmiş (${b.gecmis.length})</summary><ul class="small muted">${b.gecmis.map((g) => `<li>${esc(g)}</li>`).join("")}</ul></details>` : ""}
+      ${ev.length ? `<details${b.onay_bekliyor ? " open" : ""}><summary class="faint small">Geçmiş (${ev.length})</summary><ul class="small muted k-events">${ev.slice().reverse().map((o) =>
+        `<li><span class="faint">${esc(kDate(o.tarih))}</span> <b>${esc(K_OLAY[o.tur] || o.tur)}</b>${o.ozet ? ` — ${esc(o.ozet)}` : ""} <span class="faint">(${esc(K_KAYNAK[o.kaynak] || o.kaynak || "")})</span></li>`).join("")}</ul></details>`
+        : b.gecmis?.length ? `<details><summary class="faint small">Geçmiş (${b.gecmis.length})</summary><ul class="small muted">${b.gecmis.map((g) => `<li>${esc(g)}</li>`).join("")}</ul></details>` : ""}
     </div>`;
   };
   const bas = d.basvurular || [];
   body.innerHTML = `
     <div class="card k-rem"><h2>Bugün yapılacaklar</h2>${rem.length ? `<ul>${rem.map((r) => `<li><b>${esc(r.etiket)}</b> — ${esc(r.mesaj)}${r.taslak ? ` <a class="k-link" target="_blank" href="${kFileUrl(bas.find((b) => b.slug === r.basvuru)?.ilan || r.basvuru, r.taslak)}">taslak</a>` : ""}</li>`).join("")}</ul>` : `<div class="faint">Bugün için hatırlatma yok.</div>`}
-      <div class="faint small" style="margin-top:6px">"Gönderdim" yalnız senin beyanındır: başvuruyu kendin gönderdikten sonra bas. Takip e-postaları yalnız taslaktır.</div></div>
+      <div class="faint small" style="margin-top:6px">"Başvurdum / Gönderdim" yalnız senin beyanındır: başvuruyu kendin gönderdikten sonra bas. Takip e-postaları yalnız taslaktır.</div>
+      <div class="faint small">📧 E-posta takibi: ${d.eposta?.gmail ? esc(`${d.eposta.not || ""}${d.eposta.son ? ` · son tarama ${kDate(d.eposta.son)}` : ""}`) : `Gmail kurulmadı <span class="faint">(PC2'de <code>python -m ilan.gmail_kurulum</code>; salt okunur)</span>`}</div></div>
     ${bas.length ? `<div class="k-board">${K_COLS.map(([t, sts]) => {
       const items = bas.filter((b) => sts.includes(b.durum));
       return `<div class="k-col"><div class="k-col-h">${esc(t)} <span class="count">${items.length || ""}</span></div>${items.map(card).join("") || `<div class="faint small k-col-empty">—</div>`}</div>`;
@@ -586,11 +666,13 @@ function kRenderBasvurular() {
   $$("#k-body [data-sent]").forEach((b) => (b.onclick = () => { const x = bas.find((y) => y.slug === b.dataset.sent); kMarkSent(b.dataset.sent, `${x?.sirket || ""} — ${x?.baslik || ""}`); }));
   $$("#k-body [data-state]").forEach((s) => (s.onchange = async () => {
     if (!s.value) return;
-    s.disabled = true;
-    try { await kPost("/durum", { basvuru: s.dataset.state, durum: s.value }); toast("Durum güncellendi", K_BAS_DURUM[s.value], "info", kM()); }
-    catch (e) { toast("Güncellenemedi", e.message, "error", kM()); }
-    await kLoadTab(true);
+    const v = s.value;
+    s.value = "";
+    if (await kState(s.dataset.state, v)) await kLoadTab(true);
   }));
+  $$("#k-body [data-note]").forEach((b) => (b.onclick = () => kNote(b.dataset.note)));
+  $$("#k-body [data-confirm]").forEach((b) => (b.onclick = () => kConfirm(b.dataset.confirm, !!b.dataset.yes)));
+  kBindApplied("#k-body");
 }
 
 /* ---------- CV ---------- */
@@ -731,9 +813,11 @@ function kRenderFirsatlar() {
         ${x.uygunluk_gerekce ? `<div class="faint small k-pdesc">${esc(x.uygunluk_gerekce)}</div>` : ""}
         ${x.ozet ? `<div class="muted small k-pdesc">${esc(x.ozet)}</div>` : ""}
         ${(x.alanlar || []).length ? `<div class="row small">${[].concat(x.alanlar).map((a) => `<span class="chip">${esc(kAlan(a))}</span>`).join(" ")}</div>` : ""}
-        ${x.url ? `<a class="k-link" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">Sayfayı aç ↗</a>` : ""}
+        <div class="row">${x.url ? `<a class="k-link" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">Sayfayı aç ↗</a>` : ""}<span class="spacer"></span>
+          ${kAppliedBtn(x.slug, `${x.kurum || ""} — ${x.baslik || ""}`, x.basvuru, kSvcOn())}</div>
       </div>`;
     }).join("")}</div>`;
+  kBindApplied("#k-body");
   $("#kff").onchange = (e) => { K.ff = e.target.value; kRenderFirsatlar(); };
   if ($("#kfk")) $("#kfk").onchange = (e) => { K.fk = e.target.value; kRenderFirsatlar(); };
   if ($("#kfp")) $("#kfp").onchange = (e) => { K.fPast = e.target.checked; kRenderFirsatlar(); };

@@ -1,6 +1,7 @@
 """/api/kariyer*: the career assistant's tab (see kariyer.py). Career data lives on one PC only (PC1); the panel
 opened on any PC asks that PC's agent. No route here submits an application."""
 import asyncio
+import re
 
 from fastapi import APIRouter
 from fastapi.responses import FileResponse
@@ -165,4 +166,38 @@ async def set_state(body: dict):
     if state not in kariyer.USER_STATES:
         raise ValueError(f"durum: {', '.join(sorted(kariyer.USER_STATES))} (gönderim için 'Gönderdim')")
     return await asyncio.to_thread(kariyer.service, "POST", "durum",
-                                   {"basvuru": _slug(body, "basvuru"), "durum": state, "notlar": body.get("notlar") or None})
+                                   {"basvuru": _slug(body, "basvuru"), "durum": state,
+                                    "notlar": str(body.get("notlar") or body.get("not") or "")[:500] or None})
+
+
+def _date_arg(v) -> str | None:
+    v = str(v or "").strip()
+    if not v:
+        return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        raise ValueError("tarih YYYY-AA-GG olmalı")
+    return v
+
+
+@router.post("/basvurdum")
+async def applied(body: dict):
+    """"Başvurdum": the user says THEY applied to a listing or an opportunity (on the company's site, by e-mail...).
+    Opens or updates the Basvurular note: sent, date, which CV / cover letter. Nothing is sent from here."""
+    return await asyncio.to_thread(kariyer.service, "POST", "basvurdum",
+                                   {"hedef": _slug(body, "hedef"), "tarih": _date_arg(body.get("tarih")),
+                                    "not": str(body.get("not") or "")[:500] or None})
+
+
+@router.post("/onay")
+async def confirm(body: dict):
+    """A note opened from an e-mail asks "did you send this?": the user's answer."""
+    return await asyncio.to_thread(kariyer.service, "POST", "onay",
+                                   {"basvuru": _slug(body, "basvuru"), "ben_gonderdim": bool(body.get("ben_gonderdim"))})
+
+
+@router.post("/olay")
+async def add_note(body: dict):
+    text = str(body.get("not") or "").strip()[:500]
+    if not text:
+        raise ValueError("not boş")
+    return await asyncio.to_thread(kariyer.service, "POST", "olay", {"basvuru": _slug(body, "basvuru"), "not": text})
