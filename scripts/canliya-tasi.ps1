@@ -1,7 +1,8 @@
 ﻿# ikiz: birleştirme dalını canlı kuruluma taşır (ses köprüsü + LLM bölümü). Ayrıntı: docs\canliya-tasima.md
 # Not: Windows PowerShell 5.1 bu dosyayı ancak UTF-8 BOM ile doğru okur; BOM'u silme.
 #
-#   hazirlik : (PC2) bundle'dan getir, sapma kontrolü, yedek, numpy, yeni kodla loopback duman testi. Canlıya dokunmaz.
+#   hazirlik : (PC2) bundle'dan getir, sapma kontrolü, yedek, numpy, yeni kodun eksik paketleri (uv.lock), yeni kodla
+#              loopback duman testi. Canlıya dokunmaz: kurulu paketlere dokunulmaz, yalnızca eksikler eklenir.
 #   gecis    : kodu Hedef commit'e alır, ajanı yeniden başlatır, sağlığını bekler; açılmazsa kendiliğinden geri döner.
 #   geri     : kodu Eski commit'e döndürür ve ajanı yeniden başlatır.
 #   kontrol  : canlı ajanın durumunu yazar.
@@ -140,6 +141,28 @@ function Run-Detached {
     Say "'$name' görevi başlatıldı; sonuç $Log içinde (görev bitince kendini siler)"
 }
 
+# Packages the new code's uv.lock pins that the live venv does not have yet. Only missing ones: an installed package
+# is never upgraded or removed here (the running old agent keeps working); version differences are only reported.
+function Dep-Plan($proj, $py) {
+    $req = & uv export --frozen --no-hashes --no-emit-project --no-dev --no-header --project $proj 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "uv export başarısız ($proj): uv.lock pyproject.toml ile uyumlu mu?" }
+    $have = @{}
+    foreach ($x in (& uv pip list --python $py --format json | ConvertFrom-Json)) {
+        $have[($x.name.ToLower() -replace '[_.]', '-')] = $x.version
+    }
+    $missing = @(); $differ = @()
+    foreach ($line in $req) {
+        $l = $line.Trim()
+        if (-not $l -or $l.StartsWith('#') -or $l.StartsWith('-')) { continue }
+        if ($l -notmatch '^([A-Za-z0-9_.\-]+)==([^\s;]+)') { continue }
+        $name = $matches[1].ToLower() -replace '[_.]', '-'; $ver = $matches[2]
+        if ($l -match ';\s*(.+)$' -and $matches[1] -match "sys_platform\s*!=\s*'win32'|platform_system\s*!=\s*'Windows'") { continue }
+        if (-not $have.ContainsKey($name)) { $missing += ($l -split '\s*;')[0] }
+        elseif ($have[$name] -ne $ver) { $differ += "$name kurulu $($have[$name]), kilitte $ver" }
+    }
+    [pscustomobject]@{ Missing = $missing; Differ = $differ }
+}
+
 function Cleanup-Task {
     Unregister-ScheduledTask -TaskName "ikiz-tasima-$Adim" -Confirm:$false -ErrorAction SilentlyContinue
 }
@@ -176,12 +199,25 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'numpy kurulamadı' }
             & $py -c "import numpy; print('numpy', numpy.__version__)"
 
-            # smoke test: the new code from a temp copy, with the live venv, loopback only, other ports
+            # the new code, extracted to a temp folder: its dependencies first, then the smoke test runs from it
             $tmp = Join-Path $env:TEMP "ikiz-duman-$stamp"
             New-Item -ItemType Directory $tmp | Out-Null
             $tar = Join-Path $tmp 'kod.tar'
             Invoke-Git archive -o $tar $Hedef
             & tar -xf $tar -C $tmp; Remove-Item $tar
+
+            # packages the new code needs (e.g. pypdf for e-mail attachments): only the missing ones, pinned by uv.lock
+            $plan = Dep-Plan $tmp $py
+            foreach ($d in $plan.Differ) { Say "bilgi: sürüm farkı (dokunulmadı): $d" }
+            if ($plan.Missing.Count) {
+                Say ("eksik paketler kuruluyor: " + ($plan.Missing -join ', '))
+                & uv pip install --python $py @($plan.Missing)
+                if ($LASTEXITCODE -ne 0) { throw 'eksik paketler kurulamadı' }
+                $left = (Dep-Plan $tmp $py).Missing
+                if ($left.Count) { throw ("hâlâ eksik: " + ($left -join ', ')) }
+            } else { Say 'bağımlılıklar tam (uv.lock)' }
+
+            # smoke test: the new code from the temp copy, with the live venv, loopback only, other ports
             $cfg = Get-Content (Join-Path $Kok 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
             $tok = [guid]::NewGuid().ToString('N')
             $smoke = [ordered]@{ name = "$($cfg.name)-DUMAN"; port = $DumanPort; audio_port = $DumanPort + 1; token = $tok; peers = @();
@@ -210,6 +246,15 @@ try {
             if ($d -and -not $Zorla) { throw ("kod $Eski ile aynı değil, önce bak (ya da -Zorla):`n  " + ($d -join "`n  ")) }
             & (Join-Path $Kok '.venv\Scripts\python.exe') -c 'import numpy'
             if ($LASTEXITCODE -ne 0) { throw 'numpy yok: önce hazirlik adımını çalıştır' }
+            # every package the target's uv.lock pins must be there (hazirlik installs the missing ones)
+            $chk = Join-Path $env:TEMP "ikiz-dep-$((Get-Date).Ticks)"
+            New-Item -ItemType Directory $chk | Out-Null
+            try {
+                Invoke-Git archive -o (Join-Path $chk 'k.tar') $Hedef pyproject.toml uv.lock
+                & tar -xf (Join-Path $chk 'k.tar') -C $chk
+                $left = (Dep-Plan $chk (Join-Path $Kok '.venv\Scripts\python.exe')).Missing
+            } finally { Remove-Item $chk -Recurse -Force -ErrorAction SilentlyContinue }
+            if ($left.Count) { throw ("eksik paket var, önce hazirlik adımını çalıştır: " + ($left -join ', ')) }
             Switch-Code $Hedef
             $old = AgentPid
             if (-not (Restart-Agent)) {
