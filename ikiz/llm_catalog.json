@@ -446,7 +446,7 @@
       "profiles": [
         {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
          "speed": "ölçüldü (PC2, 400k): üretim ~12 t/s (13k dolu: 12.3), prompt ~20 t/s; 13.3k iğne testi geçti; ~40 sn'de yüklenir",
-         "note": "Uzmanlar RAM'de ve CPU'da (--no-op-offload). Ölçüm: süreç ~15 GB RAM, ~7.8 GB boş kaldı, GPU 7.7/8 GB; diske taşma yok.",
+         "note": "Uzmanlar RAM'de ve CPU'da (--no-op-offload). Ölçüm: süreç ~15 GB RAM, ~7.8 GB boş kaldı, GPU 7.7/8 GB; diske taşma yok. Uzun bağlamda düşünme düşük, yanıt sınırı yüksek olmalı (≥1500-2000 token): düşünme bütçeyi yiyip cevabı kesebiliyor.",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
                     "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]},
         {"id": "pc2-1m", "label": "PC2 tek (1M)", "host": "PC2", "rpc": [], "ctx_default": 1048576, "ctx_max": 1048576,
@@ -546,7 +546,7 @@
       "profiles": [
         {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
          "speed": "ölçüldü (PC2, 400k): üretim ~9.5-10 t/s, prompt ~20 t/s; 13.3k iğne testi geçti; ~40 sn'de yüklenir (dosya önbellekteyse ~8 sn)",
-         "note": "Tüm uzmanlar RAM'de ve CPU'da (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV. Ölçüm: süreç ~18.8 GB RAM, ~4.3 GB boş kaldı, GPU 7.5/8 GB; diske taşma yok. Unreal, oyunlar ve büyük uygulamalar kapalıyken çalıştır.",
+         "note": "Tüm uzmanlar RAM'de ve CPU'da (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV. Ölçüm: süreç ~18.8 GB RAM, ~4.3 GB boş kaldı, GPU 7.5/8 GB; diske taşma yok. Unreal, oyunlar ve büyük uygulamalar kapalıyken çalıştır. Uzun bağlamda düşünme düşük, yanıt sınırı yüksek olmalı (≥1500-2000 token).",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
                     "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
       ]
