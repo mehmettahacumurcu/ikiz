@@ -250,7 +250,7 @@ async function llmSetupAct(pc, act) {
 }
 
 /* ---------- Modeller ---------- */
-const FILTERS = [["all", "Tümü"], ["ready", "İndirilmiş"], ["thinking", "Düşünen"], ["kod", "Kod"], ["abliterated", "Abliterated"], ["büyük", "Büyük"]];
+const FILTERS = [["all", "Tümü"], ["ready", "İndirilmiş"], ["thinking", "Düşünen"], ["kod", "Kod"], ["abliterated", "Abliterated"], ["vision", "Görsel"], ["büyük", "Büyük"]];
 
 function llmProfileState(x, p) {
   const host = mach(p.host);
@@ -308,6 +308,7 @@ function llmRenderModels() {
     if (L.filter === "ready") return Object.values(x.localBy).some((s) => s?.state === "ready");
     if (L.filter === "thinking") return x.thinking && !["none"].includes(x.thinking.type);
     if (L.filter === "abliterated") return x.abliterated;
+    if (L.filter === "vision") return !!x.vision;
     if (L.filter !== "all") return (x.tags || []).includes(L.filter);
     return true;
   });
@@ -483,6 +484,7 @@ function llmModelCard(x) {
     x.size_gb && `<span class="chip">${x.size_gb} GB</span>`,
     th && th !== "none" && `<span class="chip llm-th" title="Düşünme: ${esc(th)}">düşünen</span>`,
     x.abliterated && `<span class="chip warn" title="Reddetme davranışı kaldırılmış (abliterated) sürüm">abliterated</span>`,
+    x.vision && `<span class="chip llm-vis" title="Resim görebilir (görsel dosyası: ${esc(x.vision.local || x.vision.path)}, ${gb(x.vision.size)})">görsel</span>`,
     x.custom && `<span class="chip">diskte bulundu</span>`,
     ...(x.tags || []).filter((t) => !["thinking"].includes(t)).map((t) => `<span class="chip">${esc(t)}</span>`),
   ].filter(Boolean).join("");
@@ -508,7 +510,8 @@ function llmProfileRow(x, p) {
     state = `<div class="llm-dl">${bar(pc)}<span class="small">${gb(s.dl.done)} / ${gb(s.dl.total)} · ${s.dl.speed} MB/s</span></div>`;
     acts = `<button class="sm" data-do="cancel" data-id="${esc(x.id)}" data-p="${esc(p.id)}">İptal</button>`;
   } else if (s.loc?.state === "ready") {
-    state = `<span class="ok small">${esc(p.host)}'de indirilmiş</span>`;
+    const visMissing = x.vision && s.loc.vision === "missing";
+    state = `<span class="ok small">${esc(p.host)}'de indirilmiş</span>${visMissing ? `<span class="faint small"> · görsel dosyası yok</span>` : ""}`;
     if (s.running) {
       const thl = llmThinkOptions(x).find((l) => l.id === s.sv.thinking);
       state = `<span class="ok small">${s.sv.healthy ? "çalışıyor" : "yükleniyor…"} · ${kctx(s.sv.ctx)}${thl ? ` · düşünme: ${esc(thl.label)}` : ""}</span>`;
@@ -522,6 +525,7 @@ function llmProfileRow(x, p) {
         <select class="ctxsel" data-k="${esc(k)}" title="Context window">${ctxs.map((c) => `<option value="${c}" ${c === def ? "selected" : ""}>${kctx(c)} context</option>`).join("")}</select>
         <button class="primary sm" data-do="start" data-id="${esc(x.id)}" data-p="${esc(p.id)}">Başlat</button>`;
     }
+    if (visMissing && !s.running) acts += `<button class="sm" data-do="vision" data-id="${esc(x.id)}" data-p="${esc(p.id)}" title="Resim görebilmesi için görsel dosyasını (mmproj) indirir; bir sonraki başlatmada kullanılır">Görsel dosyasını indir (${gb(x.vision.size)})</button>`;
   } else {
     const free = S.llm[p.host]?.disk?.free_gb;
     const err = s.dl?.state === "error" ? `<span class="errtxt small" title="${esc(s.dl.error)}">indirme hatası · </span>` : "";
@@ -541,8 +545,14 @@ function llmProfileRow(x, p) {
 async function llmModelAct(act, id, pid) {
   const x = llmModel(id), p = x.profiles.find((q) => q.id === pid), m = mach(p.host);
   try {
-    if (act === "download") {
-      const size = (x.files || []).reduce((a, f) => a + (f.size || 0), 0);
+    if (act === "vision") {
+      if (!confirm(`${x.name} için görsel dosyası (${x.vision.local || x.vision.path}) Hugging Face'ten ${p.host} PC'sine indirilecek.
+Kaynak: huggingface.co/${x.repo}
+Boyut: ${gb(x.vision.size)}
+Devam?`)) return;
+      await post(m, "/api/llm/download", { model_id: id });
+    } else if (act === "download") {
+      const size = (x.files || []).reduce((a, f) => a + (f.size || 0), 0) + (x.vision?.size || 0);
       if (!confirm(`${x.name} (${x.quant || ""}) Hugging Face'ten ${p.host} PC'sine indirilecek.\nKaynak: huggingface.co/${x.repo}\nBoyut: ${gb(size)} · ${S.llm[p.host]?.disk?.path}: ${S.llm[p.host]?.disk?.free_gb} GB boş\nDevam?`)) return;
       await post(m, "/api/llm/download", { model_id: id });
     } else if (act === "cancel") {
@@ -675,13 +685,16 @@ function llmMountChat() {
               <select id="lc-consult"><option value="off">Kapalı</option><option value="auto">Model gerekince sorar</option></select></label>
             <label class="inline small">Claude modeli <select id="lc-cmodel"></select></label></div>
         </details>
-        <textarea id="lc-in" placeholder="Mesaj yaz… (Enter gönderir, Shift+Enter yeni satır)"></textarea>
+        <div id="lc-att" class="llm-att" hidden></div>
+        <textarea id="lc-in" placeholder="Mesaj yaz… (Enter gönderir, Shift+Enter yeni satır; resim: yapıştır, sürükle ya da 🖼)"></textarea>
+        <input type="file" id="lc-file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
         <div class="row">
           <select id="lc-model" title="Hangi çalışan modelle konuşulacak"></select>
           <select id="lc-think" title="Düşünme seviyesi"></select>
           <select id="lc-ctx" title="Context window (değiştirmek modeli yeniden başlatır)"></select>
           <span class="spacer"></span><span class="faint small" id="lc-usage"></span>
           <button class="danger" id="lc-stop" hidden>Durdur</button>
+          <button id="lc-img" title="Resim ekle (yapıştırmak ya da sohbete sürüklemek de olur)">🖼 Resim</button>
           <button id="lc-claude" title="Yazdığını (boşsa sohbetin tamamını) Claude'a sorar; Claude sohbeti görür, cevabı buraya eklenir">Claude'a sor</button>
           <button class="primary" id="lc-send">Gönder</button>
         </div>
@@ -691,6 +704,21 @@ function llmMountChat() {
   $("#lc-q").oninput = llmRenderList;
   $("#lc-send").onclick = llmSend;
   $("#lc-stop").onclick = () => L.stream?.abort();
+  $("#lc-img").onclick = () => $("#lc-file").click();
+  $("#lc-file").onchange = (e) => { llmAddImages([...e.target.files]); e.target.value = ""; };
+  $("#lc-in").onpaste = (e) => {
+    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (files.length) { e.preventDefault(); llmAddImages(files); }
+  };
+  const drop = $("#lc-log").closest(".card") || $("#lc-log");
+  drop.ondragover = (e) => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); drop.classList.add("llm-drop"); } };
+  drop.ondragleave = () => drop.classList.remove("llm-drop");
+  drop.ondrop = (e) => {
+    drop.classList.remove("llm-drop");
+    const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (files.length) { e.preventDefault(); llmAddImages(files); }
+  };
+  llmRenderAtt();
   $("#lc-in").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); llmSend(); } };
   $("#lc-model").onchange = () => { L.target = llmParseTarget($("#lc-model").value); llmRenderChatChrome(); };
   $("#lc-think").onchange = () => (L.think = $("#lc-think").value);
@@ -749,6 +777,14 @@ function llmRenderChatChrome() {
   llmRenderUsage(t);
   $("#lc-send").disabled = !t || !t.healthy || !!L.stream;
   $("#lc-send").title = !t ? "Önce bir model başlat" : !t.healthy ? "Model yükleniyor" : "";
+  const ib = $("#lc-img");
+  if (ib) {
+    const seeing = t && t.vision;
+    ib.classList.toggle("faint", !seeing);
+    ib.title = seeing ? "Resim ekle (yapıştırmak ya da sohbete sürüklemek de olur)"
+      : t && llmModel(t.model_id)?.vision ? "Bu model resim görebilir ama görsel dosyası olmadan başlatılmış: Modeller'den görsel dosyasını indir ve modeli yeniden başlat"
+      : "Çalışan model resim göremiyor: resim eklersen modele yalnızca adı söylenir (görsel etiketli bir model başlat)";
+  }
   if (Date.now() - L.chatsAt > 15000) llmLoadChats().then(llmRenderList);
 }
 
@@ -909,8 +945,70 @@ function llmRenderConv() {
   $("#lc-log").firstElementChild.innerHTML = c.messages.map((m) => llmMsgHtml(m, m === lastLocal && m === c.messages[c.messages.length - 1] && !c.debate)).join("")
     || `<div class="pj-hint empty">Boş sohbet</div>`;
   llmBindMsgActs();
+  llmLoadChatImages();
   const log = $("#lc-log"); log.scrollTop = log.scrollHeight;
   llmRenderChatChrome();
+}
+
+/* ---------- images in the chat ---------- */
+// attached images are shrunk in the browser (longest side 1536 px, JPEG) before they are sent; the agent keeps them
+// as files beside the chat and the model gets them as image parts when its server has the vision projector
+const IMG_MAX_SIDE = 1536, IMG_MAX_COUNT = 6;
+function llmShrinkImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, IMG_MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      const g = c.getContext("2d");
+      g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);  // transparent PNGs: white, not black
+      g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL("image/jpeg", 0.88));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error(`${file.name || "Resim"} açılamadı`)); };
+    img.src = url;
+  });
+}
+
+async function llmAddImages(files) {
+  L.att = L.att || [];
+  for (const f of files) {
+    if (!f.type.startsWith("image/")) continue;
+    if (L.att.length >= IMG_MAX_COUNT) { toast("Resim", `Bir mesajda en çok ${IMG_MAX_COUNT} resim`, "warn"); break; }
+    try { L.att.push({ name: f.name || "resim", data: await llmShrinkImage(f) }); }
+    catch (e) { toast("Resim", e.message, "error"); }
+  }
+  llmRenderAtt();
+  $("#lc-in")?.focus();
+}
+
+function llmRenderAtt() {
+  const box = $("#lc-att");
+  if (!box) return;
+  const att = L.att || [];
+  box.hidden = !att.length;
+  box.innerHTML = att.map((a, i) => `<span class="llm-att-i" title="${esc(a.name)}"><img src="${a.data}" alt=""><button class="x" data-i="${i}" title="Kaldır">✕</button></span>`).join("");
+  $$(".x", box).forEach((b) => (b.onclick = () => { L.att.splice(+b.dataset.i, 1); llmRenderAtt(); }));
+}
+
+// stored images come from the agent that keeps the chat; an <img> cannot send the token, so they are fetched
+async function llmLoadChatImages() {
+  const c = L.cur, m = c && mach(L.curPc);
+  if (!m) return;
+  L.imgCache = L.imgCache || {};
+  for (const el of $$("img[data-chatimg]:not([src])")) {
+    const key = `${L.curPc}/${c.id}/${el.dataset.chatimg}`;
+    if (!L.imgCache[key]) {
+      L.imgCache[key] = fetch(`${m.base}/api/llm/chats/${c.id}/files/${encodeURIComponent(el.dataset.chatimg)}`,
+        { headers: { Authorization: `Bearer ${S.token}` } })
+        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(r.statusText)))).then((b) => URL.createObjectURL(b))
+        .catch(() => { delete L.imgCache[key]; return ""; });
+    }
+    const url = await L.imgCache[key];
+    if (url) { el.src = url; el.onclick = () => window.open(url, "_blank"); }
+  }
 }
 
 const llmCost = (c) => (c ? ` · ~$${c < 0.01 ? c.toFixed(4) : c.toFixed(3)} (tahmini API fiyatı)` : "");
@@ -933,7 +1031,9 @@ function llmMsgHtml(m, last) {
   }
   if (m.role === "user") {
     if (m.debate) return `<div class="llm-topic" data-id="${esc(m.id)}">${esc(m.content)}</div>`;
-    return `<div class="msg user" data-id="${esc(m.id)}">${m.to === "claude" ? `<div class="llm-to">→ Claude</div>` : ""}${esc(m.content)}</div>`;
+    const imgs = (m.images || []).map((im) => `<img class="llm-img" data-chatimg="${esc(im.file)}" alt="${esc(im.name || "")}" title="${esc(im.name || "")}">`).join("")
+      + (m._imgs || []).map((d) => `<img class="llm-img" src="${d}" alt="">`).join("");
+    return `<div class="msg user" data-id="${esc(m.id)}">${m.to === "claude" ? `<div class="llm-to">→ Claude</div>` : ""}${imgs ? `<div class="llm-imgs">${imgs}</div>` : ""}${esc(m.content)}</div>`;
   }
   const st = m.stats || {};
   const meta = [m.model_name && esc(m.model_name), m.pc && esc(m.pc), st.tps && `${st.tps} t/s`, st.tokens && `${st.tokens} token`,
@@ -1064,18 +1164,23 @@ async function llmFinish(store, err, m) {
 async function llmSend(regen = false) {
   const t = llmTargetInfo();
   const text = regen === true ? "" : $("#lc-in").value.trim();
-  if (L.stream || (!text && regen !== true)) return;
+  const imgs = regen === true ? [] : (L.att || []).slice();
+  if (L.stream || (!text && !imgs.length && regen !== true)) return;
   if (!t?.healthy) return toast("Sohbet", t ? "Model hâlâ yükleniyor" : "Önce Modeller sekmesinden bir model başlat", "warn");
   let store;
   try { store = await llmEnsureConv(); } catch (e) { return toast("Sohbet", e.message, "error"); }
   const settings = llmSettings();
-  if (text) { L.cur.messages.push({ id: "tmp", role: "user", content: text }); $("#lc-in").value = ""; llmRenderConv(); }
+  if (text || imgs.length) {
+    L.cur.messages.push({ id: "tmp", role: "user", content: text, _imgs: imgs.map((a) => a.data) });
+    $("#lc-in").value = ""; L.att = []; llmRenderAtt(); llmRenderConv();
+  }
   const live = llmLive("local", "");
   L.stream = new AbortController();
   llmBusy(true);
   let err = null;
   try {
-    await llmStream(store, `/api/llm/chats/${L.cur.id}/send`, { content: text, target: { pc: t.pc, port: t.port, model_id: t.model_id }, settings },
+    await llmStream(store, `/api/llm/chats/${L.cur.id}/send`, { content: text, target: { pc: t.pc, port: t.port, model_id: t.model_id, vision: !!t.vision }, settings,
+      images: imgs.map((a) => ({ name: a.name, data: a.data })) },
       (ev) => { if (ev.t === "error") err = ev.error; else if (ev.t === "start") L.cur.title = ev.title || L.cur.title; else live.event(ev); });
   } catch (e) { if (e.name !== "AbortError") err = e.message; }
   await llmFinish(store, err, mach(t.pc));

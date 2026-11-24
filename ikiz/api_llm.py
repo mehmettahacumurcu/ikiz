@@ -307,7 +307,19 @@ async def chat_send(cid: str, body: dict):
     """Streams NDJSON events: start, r (reasoning delta), c (content delta), consult / claude (the model asked
     Claude), done / error."""
     llm_chat.get(cid)  # 404 before the stream starts
-    return _ndjson(llm_chat.send(cid, body.get("content", ""), body.get("target") or {}, body.get("settings")))
+    images = body.get("images") or None
+    if images:  # bad images are refused before the stream starts
+        if len(images) > llm_chat.MAX_IMAGES:
+            raise ValueError(f"Bir mesajda en çok {llm_chat.MAX_IMAGES} resim olabilir")
+    return _ndjson(llm_chat.send(cid, body.get("content", ""), body.get("target") or {}, body.get("settings"), images))
+
+
+@router.get("/chats/{cid}/files/{name}")
+async def chat_file(cid: str, name: str):
+    """An image attached to a chat message (the panel shows it in the conversation)."""
+    from fastapi.responses import FileResponse
+    p = llm_chat.image_file(cid, name)
+    return FileResponse(p, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.post("/chats/{cid}/claude")

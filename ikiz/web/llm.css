@@ -170,3 +170,11 @@ dialog.llm-dirdlg { width: min(640px, 94vw); }
 .gw-qr svg { width: 100%; height: auto; display: block; }
 .llm-kv { gap: 10px; flex-wrap: wrap; align-items: center; padding: 8px 12px; margin-bottom: 12px; }
 .llm-kv input[type=number] { padding: 2px 4px; }
+.llm-vis { background: #3ecf8e22; color: var(--ok); }
+.llm-att { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.llm-att-i { position: relative; display: inline-block; }
+.llm-att-i img { height: 64px; max-width: 120px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); display: block; }
+.llm-att-i .x { position: absolute; top: -6px; right: -6px; padding: 0 5px; font-size: 11px; line-height: 16px; border-radius: 9px; }
+.llm-imgs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.llm-img { max-height: 180px; max-width: 260px; border-radius: 6px; cursor: zoom-in; display: block; }
+.llm-drop { outline: 2px dashed var(--info); outline-offset: -6px; }
