@@ -73,7 +73,7 @@ def _append(cid, msg):
     """Saves one finished message (skipped when it has nothing worth keeping)."""
     if msg.get("reasoning") == "":
         msg.pop("reasoning")
-    if not (msg.get("content") or msg.get("error") or msg.get("reasoning") or msg.get("consults")):
+    if not (msg.get("content") or msg.get("error") or msg.get("reasoning") or msg.get("consults") or msg.get("memory")):
         return None
     try:
         return _mutate(cid, lambda c: c["messages"].append(msg))
@@ -321,6 +321,7 @@ CONSULT_TOOL = [{
     },
 }]
 MAX_CONSULTS = 2  # rounds in which the model may call ask_claude
+MAX_MEMORY_ROUNDS = 3  # extra tool rounds when the shared memory's tools are on (search, then write...)
 MAX_CLAUDE_CALLS = 3  # Claude questions per answer at most (quota)
 
 
@@ -338,10 +339,12 @@ async def send(cid, content, target, settings=None):
     target: {"pc", "port"?, "model_id"}. Yields complete()'s events, first {"t": "start", ...}.
     settings.consult == "auto": the model gets an ask_claude tool; its questions go to Claude (llm_claude) and the
     answers back to the model, shown as {"t": "consult", "q"} / {"t": "claude", ...} events."""
-    from . import llm_claude
+    from . import hafiza, llm_claude
     settings = {**get(cid).get("settings", {}), **(settings or {})}
     model_id = target.get("model_id")
     model = _model_of(model_id)
+    memory = hafiza.client_on("sohbet", "yaz")  # the shared memory's tools (the panel's switch for this chat)
+    mem_block = await hafiza.prompt_block("sohbet")  # guidance + compact summary, "" when both switches are off
 
     def add_user(conv):
         if content:
@@ -351,25 +354,31 @@ async def send(cid, content, target, settings=None):
                 conv["title"] = _title_from(content)
         _save_settings(conv, settings)
     conv = _mutate(cid, add_user)
-    msgs = local_view(conv["messages"], settings.get("system") or "")
+    system = "\n\n".join(x for x in (settings.get("system") or "", mem_block) if x)
+    msgs = local_view(conv["messages"], system)
     reply = {"id": _new_id(), "role": "assistant", "author": "local", "content": "", "reasoning": "",
              "model": model_id, "model_name": (model or {}).get("name") or model_id, "pc": target.get("pc"),
              "thinking": settings.get("thinking"), "ts": time.time()}
     yield {"t": "start", "id": reply["id"], "title": conv["title"]}
     consult = settings.get("consult") == "auto"
     asked = 0  # Claude questions in this answer (each one costs the user's Claude quota)
+    rounds = MAX_CONSULTS + (MAX_MEMORY_ROUNDS if memory else 0)
+    src = {"istemci": "sohbet", "model": model_id, "pc": target.get("pc"), "sohbet": cid}
     try:
-        for rnd in range(MAX_CONSULTS + 1):
+        for rnd in range(rounds + 1):
             calls, part = None, ""
+            tools = []
+            if rnd < rounds:
+                tools = (CONSULT_TOOL if consult else []) + (hafiza.TOOLS if memory else [])
             async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings,
-                                     tools=CONSULT_TOOL if consult and rnd < MAX_CONSULTS else None):
+                                     tools=tools or None):
                 if ev["t"] == "r":
                     reply["reasoning"] += ev["d"]
                 elif ev["t"] == "c":
                     reply["content"] += ev["d"]
                     part += ev["d"]
                 elif ev["t"] == "tool_calls":
-                    calls = [x for x in ev["calls"] if x["name"] == "ask_claude"]
+                    calls = [x for x in ev["calls"] if x["name"] == "ask_claude" or x["name"] in hafiza.TOOL_OPS]
                     continue
                 elif ev["t"] == "done":
                     reply["stats"] = ev["stats"]
@@ -381,6 +390,17 @@ async def send(cid, content, target, settings=None):
                 {"id": x["id"] or f"call{i}", "type": "function",
                  "function": {"name": x["name"], "arguments": x["arguments"]}} for i, x in enumerate(calls)]})
             for i, x in enumerate(calls):
+                if x["name"] in hafiza.TOOL_OPS:  # the shared memory: answered at once, shown in the chat
+                    try:
+                        margs = json.loads(x["arguments"] or "{}")
+                    except ValueError:
+                        margs = {}
+                    out = await hafiza.tool(hafiza.TOOL_OPS[x["name"]], margs, src)
+                    entry = {"op": x["name"], "args": margs, "result": out[:600], "ok": not out.startswith("Hata:")}
+                    reply.setdefault("memory", []).append(entry)
+                    yield {"t": "memory", **entry}
+                    msgs.append({"role": "tool", "tool_call_id": x["id"] or f"call{i}", "content": out[:4000]})
+                    continue
                 try:
                     q = json.loads(x["arguments"] or "{}").get("question") or x["arguments"]
                 except ValueError:
@@ -584,3 +604,62 @@ async def ask_once(prompt, target, system="", settings=None, chat_id=None):
         _append(cid, reply)
     return {"chat_id": conv["id"], "answer": reply["content"], "reasoning": reply.get("reasoning", ""),
             "model": reply["model_name"], "pc": reply["pc"], "stats": reply.get("stats")}
+
+
+# ---- day summaries for the shared memory -----------------------------------------------------------
+
+_STARTED = time.time()
+DAY_IDLE = int(os.environ.get("IKIZ_HAFIZA_BOSTA_SN") or 30 * 60)  # a chat idle this long counts as finished
+
+
+def _day_summary(conv, since):
+    """A short, model-free summary of a chat's new part: its title, what the user asked, how it ended."""
+    new = [m for m in conv["messages"] if m.get("ts", 0) > since]
+    asks = [m["content"] for m in new if m["role"] == "user" and m.get("content")]
+    if not asks:
+        return ""
+    last = next((m["content"] for m in reversed(new) if m.get("author") in ("local", "claude") and m.get("content")), "")
+    first = re.sub(r"\s+", " ", asks[0]).strip()
+    end = re.split(r"(?<=[.!?])\s", re.sub(r"\s+", " ", last).strip())[0] if last else ""
+    model = next((m.get("model_name") for m in reversed(new) if m.get("model_name")), "")
+    out = f"Sohbet: {conv['title'].rstrip(' .?!')}" + (f" ({model})" if model else "") + f". {len(asks)} mesaj."
+    out += f"\n- İlk istek: {first[:200]}{'…' if len(first) > 200 else ''}"
+    if end:
+        out += f"\n- Son cevap: {end[:200]}{'…' if len(end) > 200 else ''}"
+    return out
+
+
+async def summarize_idle():
+    """Writes a day-log line (Gunluk/<date>) for every chat of this PC that went quiet with something new in it.
+    Runs from the agent every few minutes; the panel's switch (sohbet → yaz) turns it off."""
+    from . import hafiza
+    if not hafiza.client_on("sohbet", "yaz"):
+        return 0
+    # what was summarized up to when, kept beside the chats (writing it into a chat would move it up the list)
+    marks_path = CHAT_DIR / "hafiza-gunluk.json"
+    try:
+        marks = json.loads(marks_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        marks = None
+    chats = await asyncio.to_thread(list_chats)
+    if marks is None:  # first run: chats last touched before this agent started are not summarized
+        marks = {c["id"]: c["updated"] for c in chats if c["updated"] < _STARTED}
+    n = 0
+    for c in chats:
+        done = marks.get(c["id"], 0)
+        if time.time() - c["updated"] < DAY_IDLE or c["updated"] <= done:
+            continue
+        try:
+            conv = await asyncio.to_thread(get, c["id"])
+        except (OSError, ValueError):
+            continue
+        text = _day_summary(conv, done)
+        if text:
+            r = await hafiza.log_day(text, {"istemci": "sohbet", "pc": CFG["name"], "sohbet": conv["id"]})
+            if r is None:  # vault unreachable: try again next round
+                continue
+            n += 1
+        marks[c["id"]] = conv["updated"]
+    CHAT_DIR.mkdir(parents=True, exist_ok=True)
+    marks_path.write_text(json.dumps(marks), encoding="utf-8")
+    return n

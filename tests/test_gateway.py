@@ -35,7 +35,7 @@ class Settings(Base):
     def test_defaults_are_safe(self):
         s = gateway.settings()
         self.assertFalse(s["telegram"]["enabled"] or s["whatsapp"]["enabled"] or s["autostart"])
-        self.assertEqual(s["tools"], ["memory", "todo", "session_search", "clarify"])
+        self.assertEqual(s["tools"], ["memory", "todo", "session_search", "clarify", "ikiz-hafiza"])
 
     def test_ids(self):
         self.assertEqual(gateway._ids(" 123456, +905321234567 ;123456", "x", 4, 15), "123456,905321234567")
@@ -101,6 +101,24 @@ class HermesConfig(Base):
         self.assertEqual(y["whatsapp"]["user_allowed_commands"], gateway.USER_COMMANDS)
         self.assertIs(y["platforms"]["discord"]["enabled"], False)
         self.assertNotIn("telegram", y["platforms"])
+
+    def test_shared_memory_is_its_own_small_server(self):
+        CFG["hafiza"] = {"path": str(_TMP / "kasa"), "owner": ""}
+        text = gateway.config_text(self._s(tools=["memory", "ikiz-hafiza"]), "http://x", "k")
+        self.assertIn('telegram: ["memory", "mcp-ikiz-hafiza"]', text)
+        self.assertIn("mcp_servers:\n  ikiz-hafiza:", text)
+        self.assertIn('IKIZ_MCP_TOOLS: "hafiza"', text)  # memory tools only: no ask_claude from the phone
+        self.assertEqual(text.count("\n  ikiz-"), 1)  # no other MCP server
+        self.assertIn("environment_hint:", text)
+        for bad in ("terminal", "code_execution", "browser", "delegation", "cronjob"):
+            self.assertNotIn(bad, text)
+        try:
+            import yaml
+        except ImportError:
+            return
+        y = yaml.safe_load(text)
+        self.assertEqual(list(y["mcp_servers"]), ["ikiz-hafiza"])
+        self.assertIn("hafiza_yaz", y["agent"]["environment_hint"])
 
     def test_bridge_script(self):
         text = gateway.config_text(self._s(), "http://x", "k", Path(r"C:\t\hermes-wa\bridge.js"))

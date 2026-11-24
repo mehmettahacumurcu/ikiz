@@ -366,6 +366,13 @@ TOOLS = [
 ]
 PC_TOOLS = {"pc_status", "open_app", "run_command", "find_files", "deskflow", "llm_stop"}
 
+
+def _tools():
+    """Friday's tools, plus the shared memory's when the panel lets Friday use it."""
+    from . import hafiza
+    on = hafiza.client_on("friday", "yaz") or hafiza.client_on("friday", "oku")
+    return TOOLS + (hafiza.TOOLS if on else [])
+
 SYSTEM = """Sen Friday'sin: kullanıcının evdeki ikiz PC'lerini yöneten sesli asistan. Kullanıcı şu an {here} PC'sinin \
 başında; "burada", "bu PC" = {here}. Evdeki PC'ler: {pcs}.
 Kurallar:
@@ -521,6 +528,12 @@ async def do_action(name, args, confirmed=False, friday=None):
         if friday:
             friday.off_after = True
         return {"ok": True, "note": "Cevaptan sonra dinleme kapanacak"}
+    from . import hafiza
+    if name in hafiza.TOOL_OPS:  # the shared memory; deleting a note asks first like other destructive work
+        if name == "hafiza_sil" and not confirmed:
+            raise NeedsConfirm(f"Hafızadan '{args.get('yol')}' notunu sileyim mi? (çöp klasörüne taşınır)")
+        src = {"istemci": "friday", "pc": CFG["name"], "model": (friday.model_name if friday else None)}
+        return await hafiza.tool(hafiza.TOOL_OPS[name], args, src)
     raise LookupError(f"Bilinmeyen araç: {name}")
 
 
@@ -553,6 +566,7 @@ class Friday:
         self.busy = False
         self.off_after = False
         self.await_command = False
+        self.model_name = None
         self.last_lang = "tr"
         self.loop = None
         self.inject_mode = False
@@ -627,7 +641,25 @@ class Friday:
                 self.worker.stop()
         if was:
             bus.emit("friday", "Friday kapandı", "Dinleme durdu", "info")
+        await self._log_day()
         return self.status()
+
+    async def _log_day(self):
+        """The finished conversation (Friday stopped, or 10 minutes of quiet) as a short line in the shared
+        memory's day log (Gunluk/<date>), when the panel's switch for Friday allows writing."""
+        from . import hafiza
+        turns, self.context = self.context, []
+        asks = [m["content"] for m in turns if m["role"] == "user"]
+        if not asks or not hafiza.client_on("friday", "yaz"):
+            return
+        last = next((m["content"] for m in reversed(turns) if m["role"] == "assistant"), "")
+        def one(t, n):
+            return " ".join(str(t).split())[:n]
+        text = f"Friday ile sesli konuşma, {len(asks)} komut."
+        text += "\n" + "\n".join("- " + one(a, 160) for a in asks[:6])
+        if last:
+            text += "\n- Son cevap: " + one(last, 200)
+        await hafiza.log_day(text, {"istemci": "friday", "pc": CFG["name"], "model": self.model_name})
 
     # -- one command
     async def _on_command(self, ev):
@@ -796,10 +828,15 @@ class Friday:
         s = settings()
         pcs = ", ".join([CFG["name"]] + [p["name"] for p in CFG["peers"]])
         system = SYSTEM.format(here=CFG["name"], pcs=pcs, now=time.strftime("%d.%m.%Y %H:%M"))
+        from . import hafiza
+        mem = await hafiza.prompt_block("friday")  # the shared memory: guidance + compact summary (panel switches)
+        if mem:
+            system += "\n\n" + mem
         if s["instructions"]:
             system += "\n" + s["instructions"]
+        self.model_name = target.get("name")
         if time.time() - self.context_t > 600:
-            self.context = []
+            await self._log_day()
         msgs = [{"role": "system", "content": system}] + self.context[-8:] + [{"role": "user", "content": text}]
         return await self._loop(msgs, target, model, text)
 
@@ -812,7 +849,7 @@ class Friday:
         for _ in range(rounds):
             content, calls = "", None
             async for ev in llm_chat.complete(msgs, target["pc"], target.get("port"), model,
-                                              {"thinking": "off", "max_tokens": int(s["max_tokens"])}, tools=TOOLS,
+                                              {"thinking": "off", "max_tokens": int(s["max_tokens"])}, tools=_tools(),
                                               client="friday"):
                 if ev["t"] == "c":
                     content += ev["d"]

@@ -1,8 +1,15 @@
-"""A tiny stdio MCP server that chat harnesses (opencode, Goose, Hermes...) start for a local model: it gives the
-model one tool, ask_claude, answered by Claude through the ikiz agent of this PC (POST /api/llm/ask-claude).
+"""A tiny stdio MCP server that chat harnesses (opencode, Goose, pi, Hermes) and the messaging gateway start for a
+local model. Tools:
+  - ask_claude: answered by Claude through the ikiz agent of this PC (POST /api/llm/ask-claude);
+  - hafiza_*: ikiz's shared memory (POST /api/hafiza/op/<op>; the agent forwards to the PC that holds the vault).
 
-Run as a script (`python mcp_local.py`), not as part of the ikiz package: it needs only IKIZ_URL and IKIZ_TOKEN
-from the environment the harness passes in (harness.py writes them into the harness' MCP settings).
+Run as a script (`python mcp_local.py`), not as part of the ikiz package: it needs only the agent's address and
+token (read from config.json, IKIZ_CONFIG_FILE) and a few environment variables the harness passes in:
+  IKIZ_MCP_TOOLS      "all" (default) or "hafiza" (memory only: the messaging gateway, which must not reach Claude)
+  IKIZ_HAFIZA_ISTEMCI who is writing ("harness:opencode", "gecit"...), shown with every memory write
+  IKIZ_HAFIZA_MODEL   the model's id, shown with every memory write
+  IKIZ_HAFIZA_PANEL   the client's panel switch ("harness" / "gecit"): decides whether the memory guidance and the
+                      compact summary go into this server's instructions
 """
 import json
 import os
@@ -10,6 +17,7 @@ import urllib.error
 import urllib.request
 
 from mcp.server.fastmcp import FastMCP
+
 
 def _agent():
     """(url, token) of this PC's ikiz agent: read from its config.json (IKIZ_CONFIG_FILE), so the token never
@@ -29,31 +37,113 @@ def _agent():
 
 URL, TOKEN = _agent()
 MODEL = os.environ.get("IKIZ_CLAUDE_MODEL", "sonnet")
+TOOLS = os.environ.get("IKIZ_MCP_TOOLS", "all")
+CLIENT = os.environ.get("IKIZ_HAFIZA_ISTEMCI", "harness")
+PANEL = os.environ.get("IKIZ_HAFIZA_PANEL", "harness")
+SOURCE = {"istemci": CLIENT, "model": os.environ.get("IKIZ_HAFIZA_MODEL", "")}
 
-mcp = FastMCP("ikiz-claude", instructions=(
-    "ask_claude aracı soruyu Claude'a (güçlü bir bulut modeli) iletir. Emin olmadığın, güncel ya da uzmanlık "
-    "gerektiren konularda veya kullanıcı Claude'a sormanı istediğinde kullan. Her çağrı kullanıcının Claude "
-    "kotasından harcar; gereksiz yere çağırma."))
+
+def _request(method, path, body=None, timeout=60):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(f"{URL}{path}", data, {"Authorization": f"Bearer {TOKEN}",
+                                                         "Content-Type": "application/json"}, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _memory_block():
+    """The memory guidance + compact summary for this client (per the panel's switches), fetched once at start."""
+    try:
+        return _request("GET", f"/api/hafiza/ozet?istemci={PANEL}", timeout=8).get("metin") or ""
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return ""
+
+
+_parts = []
+if TOOLS != "hafiza":
+    _parts.append("ask_claude aracı soruyu Claude'a (güçlü bir bulut modeli) iletir. Emin olmadığın, güncel ya da "
+                  "uzmanlık gerektiren konularda veya kullanıcı Claude'a sormanı istediğinde kullan. Her çağrı "
+                  "kullanıcının Claude kotasından harcar; gereksiz yere çağırma.")
+_parts.append("hafiza_* araçları ikiz'in kalıcı hafızasıdır (evdeki tüm modellerle ortak).")
+_mem = _memory_block()
+if _mem:
+    _parts.append(_mem)
+mcp = FastMCP("ikiz-hafiza" if TOOLS == "hafiza" else "ikiz-claude", instructions="\n\n".join(_parts))
+
+
+def _memory(op, args):
+    try:
+        data = _request("POST", f"/api/hafiza/op/{op}", {"args": args, "kaynak": {**SOURCE, "arac": True}})
+    except urllib.error.HTTPError as e:
+        try:
+            return "Hata: " + json.loads(e.read().decode("utf-8")).get("error", str(e))
+        except ValueError:
+            return f"Hata: {e}"
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return f"Hata: hafıza şu an erişilemez (ikiz ajanı kapalı mı?): {e}"
+    r = data.get("result")
+    return r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)
+
+
+if TOOLS != "hafiza":
+    @mcp.tool()
+    def ask_claude(question: str, context: str = "") -> str:
+        """Claude'a soru sor ve cevabını al. question: tek başına anlaşılır soru. context: (isteğe bağlı) sohbetin
+        ilgili kısmı ya da ek bilgi; Claude sohbeti görmez, gerekeni buraya yaz."""
+        try:
+            data = _request("POST", "/api/llm/ask-claude",
+                            {"question": question, "context": context, "claude_model": MODEL}, timeout=900)
+        except urllib.error.HTTPError as e:
+            try:
+                return "Claude'a ulaşılamadı: " + json.loads(e.read().decode("utf-8")).get("error", str(e))
+            except ValueError:
+                return f"Claude'a ulaşılamadı: {e}"
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            return f"Claude'a ulaşılamadı (ikiz ajanı kapalı mı?): {e}"
+        return data.get("text") or "(Claude boş cevap verdi)"
 
 
 @mcp.tool()
-def ask_claude(question: str, context: str = "") -> str:
-    """Claude'a soru sor ve cevabını al. question: tek başına anlaşılır soru. context: (isteğe bağlı) sohbetin
-    ilgili kısmı ya da ek bilgi; Claude sohbeti görmez, gerekeni buraya yaz."""
-    body = json.dumps({"question": question, "context": context, "claude_model": MODEL}).encode("utf-8")
-    req = urllib.request.Request(f"{URL}/api/llm/ask-claude", body, {
-        "Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=900) as r:
-            data = json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        try:
-            return "Claude'a ulaşılamadı: " + json.loads(e.read().decode("utf-8")).get("error", str(e))
-        except ValueError:
-            return f"Claude'a ulaşılamadı: {e}"
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        return f"Claude'a ulaşılamadı (ikiz ajanı kapalı mı?): {e}"
-    return data.get("text") or "(Claude boş cevap verdi)"
+def hafiza_ara(sorgu: str = "", tur: str = "", etiket: str = "") -> str:
+    """Kalıcı hafızada anahtar kelimeyle ara (kullanıcının tercihleri, projeler, kararlar, günlükler). tur:
+    kullanici | proje | karar | bilgi | gunluk. Boş sorgu en yeni notları listeler."""
+    return _memory("ara", {"sorgu": sorgu, "tur": tur or None, "etiket": etiket or None})
+
+
+@mcp.tool()
+def hafiza_oku(yol: str) -> str:
+    """Hafızadan bir notu oku: yol (ör. Kullanici/Kahve tercihi.md) ya da başlık."""
+    return _memory("oku", {"yol": yol})
+
+
+@mcp.tool()
+def hafiza_yaz(baslik: str, icerik: str, tur: str = "bilgi", etiketler: list[str] | None = None,
+               baglantilar: list[str] | None = None) -> str:
+    """Hafızaya not yaz ya da aynı başlıklı notu güncelle (güncellerken içeriğin TAMAMINI yaz; yalnızca eklemek için
+    hafiza_ekle). Yalnızca kalıcı şeyler: kullanıcının tercihleri ve
+    alışkanlıkları (tur=kullanici), proje bilgisi (proje), kararlar (karar), diğer bilgiler (bilgi). Sır yazma.
+    icerik Markdown; [[Başlık]] başka nota bağlanır."""
+    return _memory("yaz", {"baslik": baslik, "icerik": icerik, "tur": tur, "etiketler": etiketler or [],
+                           "baglantilar": baglantilar or []})
+
+
+@mcp.tool()
+def hafiza_ekle(yol: str, metin: str) -> str:
+    """Bir nota metin ekle (yoksa oluşturulur). "Gunluk/2026-11-24" o günün günlüğüdür: anlamlı bir sohbetin
+    sonunda oraya 1-3 cümlelik özet ekle."""
+    return _memory("ekle", {"yol": yol, "metin": metin})
+
+
+@mcp.tool()
+def hafiza_sil(yol: str) -> str:
+    """Bir notu sil (çöp klasörüne taşınır, geri alınabilir). Önce kullanıcıya sor."""
+    return _memory("sil", {"yol": yol})
+
+
+@mcp.tool()
+def hafiza_ozet() -> str:
+    """Hafızanın kısa özeti (kullanıcı notları ve en yeni not başlıkları)."""
+    return _memory("ozet", {})
 
 
 if __name__ == "__main__":

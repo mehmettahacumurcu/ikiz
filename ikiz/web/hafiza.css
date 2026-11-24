@@ -1,0 +1,18 @@
+/* Hafıza: the shared memory vault */
+.hz-tabs { margin-top: 10px; }
+#hz-ban:empty { display: none; }
+#hz-ban { margin-top: 8px; }
+.hz-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 14px; margin-top: 14px; align-items: start; }
+@media (max-width: 1000px) { .hz-main { grid-template-columns: 1fr; } }
+#hz-form input { flex: 1; }
+.hz-list { max-height: 62vh; overflow-y: auto; }
+.hz-g { margin: 8px 0; }
+.hz-n { padding: 6px 8px; border-radius: 8px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.hz-n:hover { background: #ffffff0a; }
+.hz-n.sel { background: #5aa9ff1f; }
+#hz-text { width: 100%; min-height: 46vh; font-family: var(--mono); font-size: 12.5px; margin: 8px 0; resize: vertical; }
+.hz-hist { max-height: 180px; overflow-y: auto; }
+.hz-tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.hz-tbl th, .hz-tbl td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+a.btn { display: inline-block; padding: 3px 9px; border: 1px solid var(--line); border-radius: 8px; color: inherit; text-decoration: none; font-size: 12.5px; }
+a.btn:hover { background: #212635; }

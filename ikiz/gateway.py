@@ -30,6 +30,7 @@ from .events import bus
 from .system import NO_WINDOW, kill_tree
 
 TOOL, WA_TOOL = "hermes", "hermes-wa"
+MEMORY_TOOLSET = "ikiz-hafiza"  # ikiz's shared memory: mcp_local.py in memory-only mode, Hermes toolset mcp-ikiz-hafiza
 HOME_NAME = "ikiz-gateway"
 LOG_PATH = LOG_DIR / "hermes-gateway.log"
 STATE_PATH = LOG_DIR / "hermes-gateway.json"
@@ -54,6 +55,9 @@ TOOLSETS = [
      "about": "Hermes'in web sağlayıcısı (Firecrawl, Exa...) anahtarı yoksa çalışmaz", "default": False},
     {"id": "vision", "name": "Görsel inceleme", "about": "Gönderdiğin resmi inceler; görsel destekli model ister",
      "default": False},
+    {"id": MEMORY_TOOLSET, "name": "ikiz hafızası (ortak)",
+     "about": "Evdeki tüm modellerle ortak kalıcı hafıza; yalnızca not arama/okuma/yazma (ayrı, sınırlı bir MCP "
+              "sunucusu: ask_claude ve başka araç yok)", "default": True},
 ]
 LOCKED = [  # shown in the panel as "kapalı": a message from the phone never gets these
     {"id": "terminal", "name": "Komut çalıştırma (terminal)"},
@@ -213,7 +217,9 @@ def _y(v):
 def config_text(s, base, api_key, bridge=None):
     """The gateway's config.yaml. Only the platforms the user switched on get a toolset; both get the same
     safe list, so a platform enabled outside the panel still has no dangerous tool."""
-    tools = list(s["tools"])
+    memory = MEMORY_TOOLSET in s["tools"]
+    # Hermes names an MCP server's toolset mcp-<server>: only this one server, with memory tools only
+    tools = [f"mcp-{t}" if t == MEMORY_TOOLSET else t for t in s["tools"]]
     m = llm.find_model(s["model_id"])
     lines = [
         "# written by ikiz each time it starts the messaging gateway; edits here are overwritten",
@@ -248,7 +254,29 @@ def config_text(s, base, api_key, bridge=None):
         lines += [f"  {plat}:", "    enabled: false"]
     if bridge and "whatsapp" in on:
         lines += ["  whatsapp:", "    extra:", f"      bridge_script: {_y(str(bridge))}"]
+    if memory:
+        lines += _memory_lines()
     return "\n".join(lines) + "\n"
+
+
+def _memory_lines():
+    """The shared memory for the gateway: a memory-only MCP server, and its guidance + summary in the system prompt
+    (Hermes adds agent.environment_hint there). Nothing else from ikiz reaches a message from the phone."""
+    import sys
+    from pathlib import Path
+
+    from . import hafiza
+    exe = Path(sys.executable)
+    py = exe.with_name("python.exe") if exe.with_name("python.exe").is_file() else exe
+    env = {"IKIZ_CONFIG_FILE": str(CONFIG_PATH), "IKIZ_MCP_TOOLS": "hafiza", "IKIZ_HAFIZA_ISTEMCI": "gecit",
+           "IKIZ_HAFIZA_MODEL": settings().get("model_id") or "", "IKIZ_HAFIZA_PANEL": "-", "PYTHONIOENCODING": "utf-8"}
+    lines = ["mcp_servers:", f"  {MEMORY_TOOLSET}:", f"    command: {_y(str(py))}",
+             f"    args: [{_y(str(Path(__file__).with_name('mcp_local.py')))}]", "    env:"]
+    lines += [f"      {k}: {_y(v)}" for k, v in env.items()]
+    hint = hafiza.prompt_block_sync("gecit")
+    if hint:
+        lines += ["agent:", f"  environment_hint: {_y(hint)}"]
+    return lines
 
 
 def gateway_env(s, token=None, node_dir=None):

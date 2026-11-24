@@ -874,6 +874,10 @@ def system_prompt(home, cwd, pcs):
 def full_prompt(home, cwd, pcs, own=""):
     """ikiz's note plus the chat's own instruction (the user's words, after ikiz's)."""
     text = system_prompt(home, cwd, pcs)
+    from . import hafiza
+    mem = hafiza.prompt_block_sync("claude")  # guidance + compact memory, per the panel's switches for Claude
+    if mem:
+        text += "\n\n" + mem
     own = (own or "").strip()
     if own:
         text += "\n\nKullanıcının bu sohbet için verdiği kalıcı talimat (her mesajda geçerli):\n" + own

@@ -29,7 +29,9 @@ mcp = FastMCP(
         f"hedef PC'yi pc parametresiyle ver (boş = {NAME}). Yollar ve komutlar hedef PC'nin dosya sistemine "
         "aittir. Başka bir PC'de gerçek geliştirme işi için dosya dosya düzenlemek yerine o PC'de claude_run "
         "kullan: Claude Code o PC'deki proje klasöründe çalışır ve session_id ile mevcut sohbeti sürdürür. "
-        "models_allowed=false olan PC kullanıcı tarafından kapatılmıştır; ona hiçbir araçla dokunma."
+        "models_allowed=false olan PC kullanıcı tarafından kapatılmıştır; ona hiçbir araçla dokunma. "
+        "hafiza_* araçları evdeki tüm modellerin ortak kalıcı hafızasıdır: kullanıcının kalıcı tercihlerini, proje "
+        "bilgilerini ve kararları hafiza_yaz ile kaydet (önce hafiza_ara ile bak); geçici şeyleri ve sırları kaydetme."
     ),
     stateless_http=True,
     json_response=True,
@@ -267,3 +269,69 @@ async def local_llm_stop(pc: str) -> dict:
     """Stop the local model running on that PC (its RPC helpers on other PCs stop too). Ask the user first."""
     from . import llm_tools
     return await llm_tools.stop(pc, run=_caller_run())
+
+
+# ---- shared memory (hafiza.py: an Obsidian vault on the owner PC, shared by every model in the house) ----------
+
+def _mem_src():
+    run = None
+    try:
+        run = _caller_run()
+    except PermissionError:
+        raise
+    src = {"istemci": "claude"}
+    if run:
+        src["oturum"] = (run.get("session_id") or "")[:12]
+    return src
+
+
+@mcp.tool()
+async def hafiza_ara(sorgu: str = "", tur: str = "", etiket: str = "", limit: int = 8) -> str:
+    """Search ikiz's shared memory (notes every model in the house reads and writes: the user's preferences,
+    projects, decisions, day summaries). Keyword (BM25) search; tur: kullanici | proje | karar | bilgi | gunluk.
+    Empty sorgu lists the newest notes. Check here before asking the user something they may have told before."""
+    from . import hafiza
+    return await hafiza.tool("ara", {"sorgu": sorgu, "tur": tur or None, "etiket": etiket or None, "limit": limit},
+                             _mem_src())
+
+
+@mcp.tool()
+async def hafiza_oku(yol: str) -> str:
+    """Read one memory note by path (e.g. "Kullanici/Kahve tercihi.md") or title."""
+    from . import hafiza
+    return await hafiza.tool("oku", {"yol": yol}, _mem_src())
+
+
+@mcp.tool()
+async def hafiza_yaz(baslik: str, icerik: str, tur: str = "bilgi", etiketler: list[str] | None = None,
+                     baglantilar: list[str] | None = None) -> str:
+    """Create or update (same title) a note in the shared memory. Updating replaces the note's body: write the whole
+    note (read it first), or use hafiza_ekle to add a line. Save lasting things only: the user's preferences
+    and habits (tur=kullanici), project facts (proje), decisions (karar), other knowledge (bilgi). Never save
+    secrets (they are masked anyway) or one-off details. icerik is Markdown; [[Title]] links other notes."""
+    from . import hafiza
+    return await hafiza.tool("yaz", {"baslik": baslik, "icerik": icerik, "tur": tur, "etiketler": etiketler or [],
+                                     "baglantilar": baglantilar or []}, _mem_src())
+
+
+@mcp.tool()
+async def hafiza_ekle(yol: str, metin: str) -> str:
+    """Append text to a memory note (created when missing). A bare date like "Gunluk/2026-11-24" is that day's log:
+    add a 1-3 sentence summary there at the end of a meaningful session."""
+    from . import hafiza
+    return await hafiza.tool("ekle", {"yol": yol, "metin": metin}, _mem_src())
+
+
+@mcp.tool()
+async def hafiza_sil(yol: str) -> str:
+    """Delete a memory note (moved to the vault's .cop folder; kept in its git history). Ask the user first."""
+    from . import hafiza
+    return await hafiza.tool("sil", {"yol": yol}, _mem_src())
+
+
+@mcp.tool()
+async def hafiza_ozet() -> str:
+    """A compact summary of the shared memory (the user's notes, then the newest other note titles). Call it once
+    at the start of a session when the user's preferences or earlier work may matter."""
+    from . import hafiza
+    return await hafiza.tool("ozet", {}, _mem_src())

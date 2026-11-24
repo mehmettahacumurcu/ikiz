@@ -105,10 +105,34 @@ def _kariyer(base):
     return [str(py), str(server)], {"KARIYER_YEREL_URL": base, "PYTHONIOENCODING": "utf-8"}
 
 
-def _mcp_env():
-    # the token stays in config.json: mcp_local.py reads it from there (it must not show up on command lines)
+def _mcp_env(hid="", m=None, memory_in_mcp=False):
+    # the token stays in config.json: mcp_local.py reads it from there (it must not show up on command lines).
+    # IKIZ_HAFIZA_*: who writes to the shared memory; the memory guidance + summary go into the MCP server's
+    # instructions only for a harness that shows those to its model (Goose) - the others get it in their own files
     return {"IKIZ_CONFIG_FILE": str(CONFIG_PATH), "IKIZ_CLAUDE_MODEL": CFG["llm"].get("claude_model") or "sonnet",
-            "PYTHONIOENCODING": "utf-8"}
+            "PYTHONIOENCODING": "utf-8", "IKIZ_HAFIZA_ISTEMCI": f"harness:{hid}" if hid else "harness",
+            "IKIZ_HAFIZA_MODEL": (m or {}).get("id", ""), "IKIZ_HAFIZA_PANEL": "harness" if memory_in_mcp else "-"}
+
+
+def _memory_text():
+    """The shared memory's guidance + compact summary for harnesses ("" when switched off in the panel)."""
+    from . import hafiza
+    return hafiza.prompt_block_sync("harness")
+
+
+MEMORY_HEAD = "<!-- ikiz hafızası: ikiz her açılışta bu dosyayı yeniden yazar -->"
+
+
+def _memory_file(path, text):
+    """Writes (or removes) a context file the harness reads at start; a file the user wrote is never replaced."""
+    if path.exists() and not path.read_text(encoding="utf-8", errors="replace").startswith(MEMORY_HEAD):
+        return False
+    if text:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{MEMORY_HEAD}\n# ikiz hafızası\n\n{text}\n", encoding="utf-8")
+        return True
+    path.unlink(missing_ok=True)
+    return False
 
 
 def _base_url(model_pc, port, hid):
@@ -214,12 +238,15 @@ def _opencode(m, base, ctx, session):
                                                    "limit": {"context": ctx, "output": out}}}}},
         "model": f"ikiz/{m['id']}", "small_model": f"ikiz/{m['id']}",
         "mcp": {"ikiz-claude": {"type": "local", "command": [_python(), str(MCP_LOCAL)], "enabled": True,
-                                "environment": _mcp_env()}},
+                                "environment": _mcp_env("opencode", m)}},
         "share": "disabled", "autoupdate": False,
     }
     k = _kariyer(base)
     if k:
         cfg["mcp"]["kariyer"] = {"type": "local", "command": k[0], "enabled": True, "environment": k[1]}
+    mem = home / "config" / "opencode" / "ikiz-hafiza.md"
+    if _memory_file(mem, _memory_text()):
+        cfg["instructions"] = [str(mem)]
     path = home / "config" / "opencode" / "opencode.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -240,7 +267,7 @@ def _goose_session_exts(session):
 
 
 def _goose(m, base, ctx, session):
-    ext = " ".join(f"{k}={v}" for k, v in _mcp_env().items() if k != "PYTHONIOENCODING")
+    ext = " ".join(f"{k}={v}" for k, v in _mcp_env("goose", m, memory_in_mcp=True).items() if k != "PYTHONIOENCODING")
     # ikiz's Goose home has no config.yaml, so the file/shell tools (the "developer" builtin) are added here. A resumed
     # session brings back the extensions it was saved with, and Goose refuses to start when one is given again
     # ("extension name 'ikiz-claude' is already in use"): add only what the session does not have.
@@ -272,13 +299,14 @@ def _pi(m, base, ctx, session):
         "models": [{"id": m["id"], "name": m["name"], "reasoning": think, "input": ["text"],
                     "contextWindow": ctx, "maxTokens": out}]}}}
     (home / "models.json").write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding="utf-8")
-    mcp = {"mcpServers": {"ikiz-claude": {"command": _python(), "args": [str(MCP_LOCAL)], "env": _mcp_env(),
+    mcp = {"mcpServers": {"ikiz-claude": {"command": _python(), "args": [str(MCP_LOCAL)], "env": _mcp_env("pi", m),
                                           "description": "Claude'a danışma (ask_claude)"}}}
     k = _kariyer(base)
     if k:
         mcp["mcpServers"]["kariyer"] = {"command": k[0][0], "args": k[0][1:], "env": k[1],
                                         "description": "Kariyer asistanı (ilan, uygunluk, CV, başvuru hazırlığı)"}
     (home / "mcp.json").write_text(json.dumps(mcp, ensure_ascii=False, indent=2), encoding="utf-8")
+    _memory_file(home / "AGENTS.md", _memory_text())  # pi's global context file (PI_CODING_AGENT_DIR/AGENTS.md)
     args = ["--provider", "ikiz", "--model", m["id"]] + (["--session", session] if session else [])
     return args, {}
 
@@ -289,7 +317,8 @@ def _yaml_str(s):
 
 def _hermes(m, base, ctx, session):
     home = toolbox.home_dir("hermes")
-    env = "\n".join(f"      {k}: {_yaml_str(v)}" for k, v in _mcp_env().items())
+    env = "\n".join(f"      {k}: {_yaml_str(v)}" for k, v in _mcp_env("hermes", m).items())
+    mem = _memory_text()
     text = (
         "# written by ikiz each time it opens Hermes for a local model\n"
         "model:\n"
@@ -298,7 +327,9 @@ def _hermes(m, base, ctx, session):
         f"  base_url: {_yaml_str(base + '/v1')}\n"
         f"  api_key: {_yaml_str(llm.api_key())}\n"
         f"  context_length: {ctx}\n"
-        "mcp_servers:\n"
+        # Hermes adds agent.environment_hint to its system prompt: the shared memory's guidance + summary
+        + (f"agent:\n  environment_hint: {_yaml_str(mem)}\n" if mem else "")
+        + "mcp_servers:\n"
         "  ikiz-claude:\n"
         f"    command: {_yaml_str(_python())}\n"
         f"    args: [{_yaml_str(MCP_LOCAL)}]\n"

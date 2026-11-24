@@ -29,6 +29,18 @@ def plan(body):
     if last.get("role") == "tool":
         return {"text": ("Done. Result: " if english else "Tamam, yaptım. Sonuç: ") + str(last.get("content"))[:120]}
     t = str(user.get("content") or "").replace("İ", "i").replace("I", "ı").lower()
+    # the shared memory (hafiza): "ne hatırlıyorsun" answers from the summary ikiz put in the system prompt (that is
+    # what is being tested: a new chat knows it), "hatırla: ..." saves a note through the hafiza_yaz tool
+    if re.search(r"ne hatırl|hatırlıyor musun|neler biliyorsun", t):
+        system = next((str(m.get("content") or "") for m in msgs if m.get("role") == "system"), "")
+        if "Kullanıcı hakkında:" in system:
+            known = system.split("Kullanıcı hakkında:", 1)[1].strip().split("\n\n")[0]
+            return {"text": "Hatırladıklarım: " + " ".join(known.split())}
+        return {"call": ("hafiza_ara", {"sorgu": content})}
+    if "hatırla" in t:
+        what = re.split(r"hatırla\w*[:,]?", content, maxsplit=1, flags=re.I)[-1].strip() or content
+        title = "Kahve tercihi" if "kahve" in t else "Kullanıcının notu"
+        return {"call": ("hafiza_yaz", {"baslik": title, "icerik": what, "tur": "kullanici", "etiketler": ["test"]})}
     m = re.search(r"klasör:\s*(\S+)", str(user.get("content") or ""), re.I)
     folder = m.group(1) if m else "C:\\friday-test-yok"
     if re.search(r"oluştur|create", t):
