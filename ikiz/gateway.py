@@ -31,6 +31,7 @@ from .system import NO_WINDOW, kill_tree
 
 TOOL, WA_TOOL = "hermes", "hermes-wa"
 MEMORY_TOOLSET = "ikiz-hafiza"  # ikiz's shared memory: mcp_local.py in memory-only mode, Hermes toolset mcp-ikiz-hafiza
+READING_TOOLSET = "ikiz-okuma"  # the user's e-mail / WhatsApp, read only: the same small server (okuma.py)
 HOME_NAME = "ikiz-gateway"
 LOG_PATH = LOG_DIR / "hermes-gateway.log"
 STATE_PATH = LOG_DIR / "hermes-gateway.json"
@@ -58,6 +59,9 @@ TOOLSETS = [
     {"id": MEMORY_TOOLSET, "name": "ikiz hafızası (ortak)",
      "about": "Evdeki tüm modellerle ortak kalıcı hafıza; yalnızca not arama/okuma/yazma (ayrı, sınırlı bir MCP "
               "sunucusu: ask_claude ve başka araç yok)", "default": True},
+    {"id": READING_TOOLSET, "name": "E-posta ve WhatsApp okuma (ikiz)",
+     "about": "Kullanıcının e-postası ve WhatsApp'ı, yalnızca okuma (gönderme yok). Ayrıca E-posta / WhatsApp "
+              "sekmesinde geçit için açık olmalı", "default": True},
 ]
 LOCKED = [  # shown in the panel as "kapalı": a message from the phone never gets these
     {"id": "terminal", "name": "Komut çalıştırma (terminal)"},
@@ -217,9 +221,14 @@ def _y(v):
 def config_text(s, base, api_key, bridge=None):
     """The gateway's config.yaml. Only the platforms the user switched on get a toolset; both get the same
     safe list, so a platform enabled outside the panel still has no dangerous tool."""
+    from . import okuma
     memory = MEMORY_TOOLSET in s["tools"]
-    # Hermes names an MCP server's toolset mcp-<server>: only this one server, with memory tools only
-    tools = [f"mcp-{t}" if t == MEMORY_TOOLSET else t for t in s["tools"]]
+    reading = READING_TOOLSET in s["tools"] and okuma.client_on("gecit")
+    # Hermes names an MCP server's toolset mcp-<server>: one small server of ikiz's, with memory and/or read-only
+    # mail/WhatsApp tools only (no ask_claude, no commands)
+    tools = [t for t in s["tools"] if t not in (MEMORY_TOOLSET, READING_TOOLSET)]
+    if memory or reading:
+        tools.append(f"mcp-{MEMORY_TOOLSET}")
     m = llm.find_model(s["model_id"])
     lines = [
         "# written by ikiz each time it starts the messaging gateway; edits here are overwritten",
@@ -254,12 +263,12 @@ def config_text(s, base, api_key, bridge=None):
         lines += [f"  {plat}:", "    enabled: false"]
     if bridge and "whatsapp" in on:
         lines += ["  whatsapp:", "    extra:", f"      bridge_script: {_y(str(bridge))}"]
-    if memory:
-        lines += _memory_lines()
+    if memory or reading:
+        lines += _memory_lines(memory, reading)
     return "\n".join(lines) + "\n"
 
 
-def _memory_lines():
+def _memory_lines(memory=True, reading=False):
     """The shared memory for the gateway: a memory-only MCP server, and its guidance + summary in the system prompt
     (Hermes adds agent.environment_hint there). Nothing else from ikiz reaches a message from the phone."""
     import sys
@@ -268,12 +277,17 @@ def _memory_lines():
     from . import hafiza
     exe = Path(sys.executable)
     py = exe.with_name("python.exe") if exe.with_name("python.exe").is_file() else exe
-    env = {"IKIZ_CONFIG_FILE": str(CONFIG_PATH), "IKIZ_MCP_TOOLS": "hafiza", "IKIZ_HAFIZA_ISTEMCI": "gecit",
+    env = {"IKIZ_CONFIG_FILE": str(CONFIG_PATH), "IKIZ_MCP_TOOLS": "hafiza" if memory else "okuma",
+           "IKIZ_OKUMA": "gecit" if reading else "", "IKIZ_HAFIZA_ISTEMCI": "gecit",
            "IKIZ_HAFIZA_MODEL": settings().get("model_id") or "", "IKIZ_HAFIZA_PANEL": "-", "PYTHONIOENCODING": "utf-8"}
     lines = ["mcp_servers:", f"  {MEMORY_TOOLSET}:", f"    command: {_y(str(py))}",
              f"    args: [{_y(str(Path(__file__).with_name('mcp_local.py')))}]", "    env:"]
     lines += [f"      {k}: {_y(v)}" for k, v in env.items()]
-    hint = hafiza.prompt_block_sync("gecit")
+    hint = hafiza.prompt_block_sync("gecit") if memory else ""
+    if reading:
+        from .okuma import UNTRUSTED_NOTE
+        hint = (hint + "\n\n" if hint else "") + ("eposta_* ve whatsapp_* araçları kullanıcının e-postasını ve "
+                                                 "WhatsApp'ını yalnızca okur. " + UNTRUSTED_NOTE)
     if hint:
         lines += ["agent:", f"  environment_hint: {_y(hint)}"]
     return lines

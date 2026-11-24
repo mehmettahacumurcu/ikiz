@@ -73,7 +73,8 @@ def _append(cid, msg):
     """Saves one finished message (skipped when it has nothing worth keeping)."""
     if msg.get("reasoning") == "":
         msg.pop("reasoning")
-    if not (msg.get("content") or msg.get("error") or msg.get("reasoning") or msg.get("consults") or msg.get("memory")):
+    if not (msg.get("content") or msg.get("error") or msg.get("reasoning") or msg.get("consults") or msg.get("memory")
+            or msg.get("reading")):
         return None
     try:
         return _mutate(cid, lambda c: c["messages"].append(msg))
@@ -389,11 +390,12 @@ async def send(cid, content, target, settings=None):
     target: {"pc", "port"?, "model_id"}. Yields complete()'s events, first {"t": "start", ...}.
     settings.consult == "auto": the model gets an ask_claude tool; its questions go to Claude (llm_claude) and the
     answers back to the model, shown as {"t": "consult", "q"} / {"t": "claude", ...} events."""
-    from . import hafiza, llm_claude
+    from . import hafiza, llm_claude, okuma
     settings = {**get(cid).get("settings", {}), **(settings or {})}
     model_id = target.get("model_id")
     model = _model_of(model_id)
     memory = hafiza.client_on("sohbet", "yaz")  # the shared memory's tools (the panel's switch for this chat)
+    reading = okuma.client_on("sohbet")  # the user's e-mail / WhatsApp, read only (the panel's switch)
     mem_block = await hafiza.prompt_block("sohbet")  # guidance + compact summary, "" when both switches are off
 
     mem_key = f"{int(memory)}{int(hafiza.client_on('sohbet', 'oku'))}"
@@ -416,14 +418,18 @@ async def send(cid, content, target, settings=None):
     yield {"t": "start", "id": reply["id"], "title": conv["title"]}
     consult = settings.get("consult") == "auto"
     asked = 0  # Claude questions in this answer (each one costs the user's Claude quota)
-    rounds = MAX_CONSULTS + (MAX_MEMORY_ROUNDS if memory else 0)
+    rounds = MAX_CONSULTS + (MAX_MEMORY_ROUNDS if memory or reading else 0)
     src = {"istemci": "sohbet", "model": model_id, "pc": target.get("pc"), "sohbet": cid}
+    # a chat that read mail or messages stays "tainted": an instruction inside them must not make the model ask Claude
+    # (the chat would leave the house) or write to the memory unless the user's own message asks for it
+    tainted = bool(conv.get("okuma_lekeli"))
     try:
         for rnd in range(rounds + 1):
             calls, part = None, ""
             tools = []
             if rnd < rounds:
-                tools = (CONSULT_TOOL if consult else []) + (hafiza.TOOLS if memory else [])
+                tools = ((CONSULT_TOOL if consult else []) + (hafiza.TOOLS if memory else [])
+                         + (okuma.TOOLS if reading else []))
             async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings,
                                      tools=tools or None, conv=_conv(cid)):
                 if ev["t"] == "r":
@@ -432,7 +438,8 @@ async def send(cid, content, target, settings=None):
                     reply["content"] += ev["d"]
                     part += ev["d"]
                 elif ev["t"] == "tool_calls":
-                    calls = [x for x in ev["calls"] if x["name"] == "ask_claude" or x["name"] in hafiza.TOOL_OPS]
+                    calls = [x for x in ev["calls"] if x["name"] == "ask_claude" or x["name"] in hafiza.TOOL_OPS
+                             or x["name"] in okuma.TOOL_NAMES]
                     continue
                 elif ev["t"] == "done":
                     reply["stats"] = ev["stats"]
@@ -444,6 +451,26 @@ async def send(cid, content, target, settings=None):
                 {"id": x["id"] or f"call{i}", "type": "function",
                  "function": {"name": x["name"], "arguments": x["arguments"]}} for i, x in enumerate(calls)]})
             for i, x in enumerate(calls):
+                if x["name"] in okuma.TOOL_NAMES:  # mail / WhatsApp, read only: the result is untrusted data
+                    try:
+                        rargs = json.loads(x["arguments"] or "{}")
+                    except ValueError:
+                        rargs = {}
+                    out = await okuma.tool(x["name"], rargs, src, client="sohbet")
+                    if not tainted:
+                        tainted = True
+                        _mutate(cid, lambda c: c.update(okuma_lekeli=True))
+                    entry = {"op": x["name"], "args": rargs, "ok": not out.startswith(("Hata:", "Kapalı:"))}
+                    reply.setdefault("reading", []).append(entry)
+                    yield {"t": "reading", **entry}
+                    msgs.append({"role": "tool", "tool_call_id": x["id"] or f"call{i}", "content": out[:12000]})
+                    continue
+                if tainted and not okuma.allowed_in_tainted(x["name"], content):
+                    out = okuma.guard_message(x["name"])
+                    reply.setdefault("blocked", []).append(x["name"])
+                    yield {"t": "blocked", "op": x["name"], "reason": out}
+                    msgs.append({"role": "tool", "tool_call_id": x["id"] or f"call{i}", "content": out})
+                    continue
                 if x["name"] in hafiza.TOOL_OPS:  # the shared memory: answered at once, shown in the chat
                     try:
                         margs = json.loads(x["arguments"] or "{}")
@@ -679,7 +706,7 @@ def _day_summary(conv, since):
     model = next((m.get("model_name") for m in reversed(new) if m.get("model_name")), "")
     out = f"Sohbet: {conv['title'].rstrip(' .?!')}" + (f" ({model})" if model else "") + f". {len(asks)} mesaj."
     out += f"\n- İlk istek: {first[:200]}{'…' if len(first) > 200 else ''}"
-    if end:
+    if end and not conv.get("okuma_lekeli"):  # an answer built from mail/messages stays out of the memory
         out += f"\n- Son cevap: {end[:200]}{'…' if len(end) > 200 else ''}"
     return out
 

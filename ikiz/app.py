@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, api_claude, api_setup, api_tools, audio, claude, deskflow, discovery, files, llm, runs
-from . import api_friday, api_gateway, api_hafiza, api_kariyer, api_llm, gateway, llm_proxy
+from . import api_friday, api_gateway, api_hafiza, api_kariyer, api_llm, api_okuma, gateway, llm_proxy
 from . import restart as restarter
 from .api_audio import router as audio_router
 from .config import CFG, peer_by_name
@@ -44,12 +44,16 @@ async def lifespan(_app):
         discovery.start(beacons=False, bind="127.0.0.1" if os.environ.get("IKIZ_DISCOVERY_PORT") else None)
     bus.emit("system", f"{CFG['name']} ajanı başladı", f"{lan_ip()}:{CFG['port']}")
     threading.Thread(target=gateway.autostart, daemon=True).start()  # the messaging gateway, when asked to
+    from . import whatsapp
+    threading.Thread(target=whatsapp.autostart, daemon=True).start()  # a paired read-only WhatsApp keeps syncing
     day_logs = asyncio.create_task(_day_logs())
     async with mcp.session_manager.run():
         yield
     day_logs.cancel()
     from .friday import friday
     friday.worker.stop()  # the speech process (and with it the microphone) never outlives the agent
+    if whatsapp.running():
+        whatsapp.stop()
 
 
 async def _day_logs():
@@ -75,6 +79,7 @@ app.include_router(api_kariyer.router)
 app.include_router(api_friday.router)
 app.include_router(api_gateway.router)
 app.include_router(api_hafiza.router)
+app.include_router(api_okuma.router)
 app.include_router(llm_proxy.router)  # /llm/<client>/v1/...: checks the llama-server key itself
 
 
