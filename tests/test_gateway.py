@@ -35,7 +35,7 @@ class Settings(Base):
     def test_defaults_are_safe(self):
         s = gateway.settings()
         self.assertFalse(s["telegram"]["enabled"] or s["whatsapp"]["enabled"] or s["autostart"])
-        self.assertEqual(s["tools"], ["memory", "todo", "session_search", "clarify", "ikiz-hafiza"])
+        self.assertEqual(s["tools"], ["memory", "todo", "session_search", "clarify", "ikiz-hafiza", "ikiz-okuma"])
 
     def test_ids(self):
         self.assertEqual(gateway._ids(" 123456, +905321234567 ;123456", "x", 4, 15), "123456,905321234567")

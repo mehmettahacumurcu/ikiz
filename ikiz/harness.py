@@ -109,9 +109,19 @@ def _mcp_env(hid="", m=None, memory_in_mcp=False):
     # the token stays in config.json: mcp_local.py reads it from there (it must not show up on command lines).
     # IKIZ_HAFIZA_*: who writes to the shared memory; the memory guidance + summary go into the MCP server's
     # instructions only for a harness that shows those to its model (Goose) - the others get it in their own files
+    # IKIZ_OKUMA: the user's e-mail / WhatsApp (read only) when the panel allows it for harnesses - never in pi,
+    # which has no approval step for its own shell and file tools (see _reading)
     return {"IKIZ_CONFIG_FILE": str(CONFIG_PATH), "IKIZ_CLAUDE_MODEL": CFG["llm"].get("claude_model") or "sonnet",
             "PYTHONIOENCODING": "utf-8", "IKIZ_HAFIZA_ISTEMCI": f"harness:{hid}" if hid else "harness",
-            "IKIZ_HAFIZA_MODEL": (m or {}).get("id", ""), "IKIZ_HAFIZA_PANEL": "harness" if memory_in_mcp else "-"}
+            "IKIZ_HAFIZA_MODEL": (m or {}).get("id", ""), "IKIZ_HAFIZA_PANEL": "harness" if memory_in_mcp else "-",
+            "IKIZ_OKUMA": "harness" if _reading(hid) else ""}
+
+
+def _reading(hid):
+    """May this harness read the user's mail / WhatsApp? Only where its own commands and file edits can be made to
+    wait for the user's approval (an e-mail could carry instructions): opencode, Goose, Hermes - not pi."""
+    from . import okuma
+    return hid in ("opencode", "goose", "hermes") and okuma.client_on("harness")
 
 
 def _memory_text():
@@ -244,6 +254,8 @@ def _opencode(m, base, ctx, session):
     k = _kariyer(base)
     if k:
         cfg["mcp"]["kariyer"] = {"type": "local", "command": k[0], "enabled": True, "environment": k[1]}
+    if _reading("opencode"):  # mail/messages can carry instructions: commands, edits, web fetches ask first
+        cfg["permission"] = {"bash": "ask", "edit": "ask", "webfetch": "ask"}
     mem = home / "config" / "opencode" / "ikiz-hafiza.md"
     if _memory_file(mem, _memory_text()):
         cfg["instructions"] = [str(mem)]
@@ -267,7 +279,7 @@ def _goose_session_exts(session):
 
 
 def _goose(m, base, ctx, session):
-    ext = " ".join(f"{k}={v}" for k, v in _mcp_env("goose", m, memory_in_mcp=True).items() if k != "PYTHONIOENCODING")
+    ext = " ".join(f"{k}={v}" for k, v in _mcp_env("goose", m, memory_in_mcp=True).items() if k != "PYTHONIOENCODING" and v)
     # ikiz's Goose home has no config.yaml, so the file/shell tools (the "developer" builtin) are added here. A resumed
     # session brings back the extensions it was saved with, and Goose refuses to start when one is given again
     # ("extension name 'ikiz-claude' is already in use"): add only what the session does not have.
@@ -285,8 +297,11 @@ def _goose(m, base, ctx, session):
         args += ["--with-extension", f'kariyer:{kenv} "{k[0][0]}" "{k[0][1]}"']
     if session:
         args += ["--resume", "--history", "--session-id", session]  # --history: show the earlier messages too
-    return args, {"OPENAI_HOST": base, "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": llm.api_key(),
-                  "GOOSE_PROVIDER": "openai", "GOOSE_MODEL": m["id"], "GOOSE_CONTEXT_LIMIT": str(ctx)}
+    env = {"OPENAI_HOST": base, "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": llm.api_key(),
+           "GOOSE_PROVIDER": "openai", "GOOSE_MODEL": m["id"], "GOOSE_CONTEXT_LIMIT": str(ctx)}
+    if _reading("goose"):  # mail/messages can carry instructions: every tool call waits for the user's approval
+        env["GOOSE_MODE"] = "approve"
+    return args, env
 
 
 def _pi(m, base, ctx, session):
@@ -329,6 +344,8 @@ def _hermes(m, base, ctx, session):
         f"  context_length: {ctx}\n"
         # Hermes adds agent.environment_hint to its system prompt: the shared memory's guidance + summary
         + (f"agent:\n  environment_hint: {_yaml_str(mem)}\n" if mem else "")
+        # mail/messages can carry instructions: Hermes asks before its dangerous commands
+        + ("approvals:\n  mode: manual\n" if _reading("hermes") else "")
         + "mcp_servers:\n"
         "  ikiz-claude:\n"
         f"    command: {_yaml_str(_python())}\n"

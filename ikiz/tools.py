@@ -432,6 +432,10 @@ def guard(run, pc, name, args):
     """Holds a call made from inside a headless run to that chat's PC list; returns the args to send."""
     if not run:
         return args
+    if run.get("okuma"):  # this run read the user's mail/messages: no commands, files, sending without the user
+        from . import okuma
+        if name in okuma.GUARDED:
+            raise PermissionError(okuma.guard_message(name))
     home = CFG["name"]
     for target in (pc, args.get("to_pc") if name == "send_file" else None):
         if target and not chat_pcs.allows(run["pcs"], target, home):

@@ -368,10 +368,10 @@ PC_TOOLS = {"pc_status", "open_app", "run_command", "find_files", "deskflow", "l
 
 
 def _tools():
-    """Friday's tools, plus the shared memory's when the panel lets Friday use it."""
-    from . import hafiza
+    """Friday's tools, plus the shared memory's and the read-only mail/WhatsApp ones when the panel allows them."""
+    from . import hafiza, okuma
     on = hafiza.client_on("friday", "yaz") or hafiza.client_on("friday", "oku")
-    return TOOLS + (hafiza.TOOLS if on else [])
+    return TOOLS + (hafiza.TOOLS if on else []) + (okuma.TOOLS if okuma.client_on("friday") else [])
 
 SYSTEM = """Sen Friday'sin: kullanıcının evdeki ikiz PC'lerini yöneten sesli asistan. Kullanıcı şu an {here} PC'sinin \
 başında; "burada", "bu PC" = {here}. Evdeki PC'ler: {pcs}.
@@ -442,8 +442,18 @@ async def _run(pc, command, timeout=60):
 
 async def do_action(name, args, confirmed=False, friday=None):
     """Runs one tool call from the model. Raises NeedsConfirm when the user has to say yes first."""
-    from . import llm_claude, llm_tools, tools
+    from . import llm_claude, llm_tools, okuma, tools
     args = dict(args or {})
+    if name in okuma.TOOL_NAMES:  # mail / WhatsApp, read only; from now on this conversation is "tainted"
+        if friday:
+            friday.tainted = True
+        return await okuma.tool(name, args, {"istemci": "friday", "pc": CFG["name"],
+                                             "model": friday.model_name if friday else None}, client="friday")
+    if (friday and friday.tainted and not confirmed and name in okuma.GUARDED
+            and not okuma.allowed_in_tainted(name, friday.last_text)):
+        # an instruction inside the mail/messages just read could be asking for this: the user decides
+        raise NeedsConfirm(f"E-posta/WhatsApp okunan bu konuşmada {name} çalıştırmak istiyorum "
+                           f"({_describe(name, args)}). Onaylıyor musun?")
     pc = None
     if name in PC_TOOLS or (name == "deskflow" and args.get("pc")):
         pc = _pc_name(args.get("pc"))
@@ -567,6 +577,8 @@ class Friday:
         self.off_after = False
         self.await_command = False
         self.model_name = None
+        self.tainted = False  # this conversation read mail/messages (okuma.py): risky tools ask first
+        self.last_text = ""
         self.last_lang = "tr"
         self.loop = None
         self.inject_mode = False
@@ -649,6 +661,7 @@ class Friday:
         memory's day log (Gunluk/<date>), when the panel's switch for Friday allows writing."""
         from . import hafiza
         turns, self.context = self.context, []
+        tainted, self.tainted = self.tainted, False
         asks = [m["content"] for m in turns if m["role"] == "user"]
         if not asks or not hafiza.client_on("friday", "yaz"):
             return
@@ -657,7 +670,7 @@ class Friday:
             return " ".join(str(t).split())[:n]
         text = f"Friday ile sesli konuşma, {len(asks)} komut."
         text += "\n" + "\n".join("- " + one(a, 160) for a in asks[:6])
-        if last:
+        if last and not tainted:  # an answer built from mail/messages stays out of the memory
             text += "\n- Son cevap: " + one(last, 200)
         await hafiza.log_day(text, {"istemci": "friday", "pc": CFG["name"], "model": self.model_name})
 
@@ -837,6 +850,7 @@ class Friday:
         self.model_name = target.get("name")
         if time.time() - self.context_t > 600:
             await self._log_day()
+        self.last_text = text
         msgs = [{"role": "system", "content": system}] + self.context[-8:] + [{"role": "user", "content": text}]
         return await self._loop(msgs, target, model, text)
 

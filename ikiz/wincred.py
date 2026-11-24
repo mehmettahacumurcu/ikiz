@@ -82,3 +82,65 @@ def delete(target):
         err = ctypes.get_last_error()
         if err != ERROR_NOT_FOUND:
             raise OSError(f"Kimlik bilgisi silinemedi (Windows hata {err})")
+
+
+# ---- entries written by python-keyring (shared with other apps of the user) -----------------------------------
+# python-keyring's Windows backend stores TargetName=<service>, UserName=<username>, the password as UTF-16-LE,
+# persist ENTERPRISE; a second username of the same service goes to "<username>@<service>". The career assistant
+# (C:\kariyer-asistani) keeps its Gmail app password that way: ikiz reads and writes the same entry, so the user
+# types the password once for both.
+
+CRED_PERSIST_ENTERPRISE = 3
+
+
+def _read_full(target):
+    adv = _api()
+    p = ctypes.POINTER(_CREDENTIAL)()
+    if not adv.CredReadW(target, CRED_TYPE_GENERIC, 0, ctypes.byref(p)):
+        err = ctypes.get_last_error()
+        if err == ERROR_NOT_FOUND:
+            return None
+        raise OSError(f"Kimlik bilgisi okunamadı (Windows hata {err})")
+    try:
+        c = p.contents
+        return bytes(c.CredentialBlob[:c.CredentialBlobSize]), c.UserName
+    finally:
+        adv.CredFree(p)
+
+
+def read_keyring(service, username):
+    """The password python-keyring stored for (service, username), or None."""
+    hit = _read_full(service)
+    if not hit or (username and hit[1] != username):
+        hit = _read_full(f"{username}@{service}")
+    if not hit:
+        return None
+    blob = hit[0]
+    try:
+        return blob.decode("utf-16-le")
+    except UnicodeDecodeError:
+        return blob.decode("utf-8")
+
+
+def write_keyring(service, username, password):
+    """Stores a password exactly as python-keyring would (so keyring.get_password(service, username) reads it)."""
+    hit = _read_full(service)
+    target = service
+    if hit and hit[1] and hit[1] != username:  # the service already holds another account: keyring's compound name
+        target = f"{username}@{service}"
+    blob = str(password).encode("utf-16-le")
+    if not blob:
+        raise ValueError("Boş değer saklanmaz")
+    buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
+    cred = _CREDENTIAL(Type=CRED_TYPE_GENERIC, TargetName=target, CredentialBlobSize=len(blob),
+                       CredentialBlob=ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)),
+                       Persist=CRED_PERSIST_ENTERPRISE, UserName=username, Comment="Stored using python-keyring")
+    if not _api().CredWriteW(ctypes.byref(cred), 0):
+        raise OSError(f"Kimlik bilgisi saklanamadı (Windows hata {ctypes.get_last_error()})")
+
+
+def delete_keyring(service, username):
+    for target in (service, f"{username}@{service}"):
+        hit = _read_full(target)
+        if hit and (target != service or hit[1] == username):
+            delete(target)

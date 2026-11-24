@@ -1,0 +1,5 @@
+/* E-posta / WhatsApp (read-only access) */
+#ok-ban:empty { display: none; }
+.ok-qr { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 12px 0; }
+.ok-qr svg { width: 240px; height: 240px; background: #fff; padding: 8px; border-radius: 8px; }
+.ok-logl { max-height: 360px; overflow-y: auto; }
