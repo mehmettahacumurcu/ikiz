@@ -11,3 +11,4 @@ queue.json
 queue.json.tmp
 llm-chats/
 friday-data/
+kv-cache/

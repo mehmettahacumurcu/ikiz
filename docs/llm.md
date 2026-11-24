@@ -140,6 +140,56 @@ satırına çeviriyor. Bunun nedenleri:
 
 `C:\llm\models.ini` ve `llm-baslat.ps1` olduğu gibi duruyor.
 
+## Sohbet önbelleği (KV, diskte)
+
+Bir sohbete geri dönünce ya da model yeniden başlatılınca uzun sohbet baştan okunmasın diye her sohbetin KV
+cache'i modelin çalıştığı PC'de diske kaydedilir (`kv_cache.py`, klasör `kv-cache\`).
+
+- llama-server `--slot-save-path` ile açılır. Bu ayar "açık"tan sonraki ilk model başlatmada devreye girer.
+- **Hangi sohbet:** Panel sohbetleri kendi kimliğiyle gelir. Harness'ler (opencode, Goose, pi, Hermes) ikiz'in
+  proxy'sinden geçtiği için onlar da önbellekten yararlanır; sohbetleri sistem mesajı, araçlar ve ilk kullanıcı
+  mesajıyla tanınır.
+- **Hazırlama:** Her cevaptan sonra slot, bir sonraki isteğin başı olacak şekilde hazırlanır (sohbet şablonu
+  cevapla birlikte yeniden uygulanır, düşünme kısmı çıkar). Böylece takip mesajında yalnızca yeni mesaj okunur;
+  Qwen3.6 gibi geri sarılamayan katmanları olan modellerde de bu böyle.
+- **Kaydetme:** Yazma modeli birkaç saniye meşgul eder (32k token'lık Qwen3.6 sohbeti ~1.5 GB, ~7 sn). Bu yüzden
+  her cevaptan hemen sonra değil şu durumlarda yazılır:
+  - 30 sn yeni istek gelmezse;
+  - model durdurulmadan önce;
+  - başka bir sohbete geçilirken, bırakılan sohbetin diskte kopyası yoksa ya da çok gerideyse. Cevaptan hemen
+    sonra sohbet değiştirmek bu yüzden bir kez birkaç saniye bekletebilir.
+
+  Eski bir kopya da işe yarar: ortak baş kısım yüklenir, yalnızca geri kalanı okunur.
+- **Geri yükleme:**
+  - llama-server son kullanılan sohbetleri RAM'de de tutar (`--cache-ram`). Bu model sürecinin gördüğü bir sohbete
+    geçince RAM'dekiyle devam edilir; bu diskten hızlıdır.
+  - Diskten yükleme, modelin yeniden başlatılmasından sonra yapılır. RAM önbelleği kapalı profillerde
+    (`cache-ram 0`, ör. PC2'nin Inkling profilleri) her sohbet değişiminde yapılır.
+- **Uyumsuzluk kilidi:** Her dosya şu bilgilerle eşleştirilir:
+  - model kimliği ve dosyası (ad, boyut, katalog sha256), quant ve LoRA;
+  - context boyutu;
+  - KV türleri ve KV'yi etkileyen diğer bayraklar;
+  - llama.cpp sürümü.
+
+  Biri uymazsa dosya silinir, sohbet baştan okunur ve mesajın altında "önbellek uyumsuz, baştan okundu" yazar.
+- **Yer:**
+  - Toplam en fazla 20 GB (değiştirilebilir) ve diskte en az 10 GB boş yer kalır; en eski kullanılanlar silinir.
+  - Sohbet silinince önbelleği de silinir.
+  - Panel: **LLM → İstekler**, "Sohbet önbelleği" satırı (boyut, sınır, aç/kapat, temizle).
+
+Ölçüm (PC1, Qwen3.6 35B-A3B, 64k, ~32k token'lık sohbet, ilk token süresi):
+
+| Durum | Önbelleksiz | Önbellekle |
+|---|---|---|
+| İlk okuma | 12.4–18.9 sn | aynı |
+| Aynı sohbette takip mesajı | ~0.3 sn | ~0.2–0.3 sn (yalnızca yeni ~20 token okunur) |
+| Başka sohbete geçip dönmek | ~0.3 sn (llama-server RAM önbelleği) | aynı |
+| Model yeniden başlatıldıktan sonra | 12.4 sn (baştan okuma) | 2.0–3.8 sn (yükleme 1.4–2 sn); bir kez 9.5 sn |
+| Harness, 53k token, model yeniden başlatıldıktan sonra | 28–64 sn | 2.9–6.8 sn (yükleme 2.2–5.9 sn) |
+
+Yavaş PC'lerde kazanç çok daha büyük olur. PC2'de Inkling ~20 t/s prompt okur; 32k token baştan ~27 dakika
+sürerken önbellekten birkaç saniyede yüklenir. Bu PC2'de ölçülmedi.
+
 ## Test edilenler (2026-11-15, ayrı test örnekleriyle)
 
 | Ne | Sonuç |

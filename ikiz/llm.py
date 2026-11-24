@@ -355,6 +355,12 @@ def stop(key):
     e = procs.get(key)
     if not e:
         return
+    if key == "server" and _alive(key):
+        from . import kv_cache
+        try:
+            kv_cache.flush_sync()  # the conversation in the slot goes to disk before the server goes away
+        except Exception:  # never block a stop
+            pass
     e["stopping"] = True
     if _alive(key):
         kill_tree(e["pid"])
@@ -466,9 +472,12 @@ def _args_for(m, p, ctx, path, rpc_hosts, thinking=None):
     if rpc_hosts:
         args += ["--rpc", ",".join(rpc_hosts)]
     for k, v in opts.items():
-        if k in ("ctx-size", "rpc", "model", "host", "port", "alias") or v is None or v is False:
+        if k in ("ctx-size", "rpc", "model", "host", "port", "alias", "slot-save-path") or v is None or v is False:
             continue
         args += [f"--{k}"] if v is True else [f"--{k}", str(v)]
+    if str(opts.get("parallel", 1)) == "1":  # conversations' KV caches on disk (kv_cache): one slot only
+        from . import kv_cache
+        args += kv_cache.server_args()
     return args
 
 

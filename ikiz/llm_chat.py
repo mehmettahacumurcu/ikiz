@@ -117,8 +117,31 @@ def update(cid, title=None, settings=None):
 
 
 def delete(cid):
+    try:
+        pcs = {m.get("pc") for m in get(cid).get("messages") or [] if m.get("pc")}
+    except (FileNotFoundError, ValueError):
+        pcs = set()
     _path(cid).unlink(missing_ok=True)
+    if pcs:  # its saved KV caches (on the PCs whose models answered) go too
+        threading.Thread(target=_forget_kv, args=(cid, pcs), daemon=True).start()
     return {"ok": True}
+
+
+def _forget_kv(cid, pcs):
+    from .llm_proxy import base_url
+    for pc in pcs:
+        for conv in (_conv(cid), _conv(cid, "tartisma")):
+            try:
+                url = base_url(pc, None, f"panel@{CFG['name']}")
+                if "/llm/" in url:  # an agent with the proxy (an older one has no KV caches)
+                    httpx.post(f"{url}/kv/forget", json={"conv": conv}, headers=_auth(), timeout=10)
+            except (httpx.HTTPError, KeyError, OSError):
+                pass
+
+
+def _conv(cid, kind=""):
+    """x-ikiz-conv of a panel chat: the PC that keeps the chat + its id (kv_cache keys its saved KV by this)."""
+    return f"{CFG['name']}-{cid}" + (f"-{kind}" if kind else "")
 
 
 def truncate(cid, msg_id):
@@ -164,10 +187,12 @@ def _thinking_params(model, level, budget):
     return {}, (0 if level == "off" else budget), ""
 
 
-async def complete(messages, pc=None, port=None, model=None, settings=None, tools=None, client="panel"):
+async def complete(messages, pc=None, port=None, model=None, settings=None, tools=None, client="panel", conv=None):
     """Streams one answer from the llama-server on `pc`. messages: OpenAI-style [{role, content, ...}].
     tools: OpenAI function tools; a call the model makes comes back as {"t": "tool_calls", "calls": [...]}.
-    client: how the request shows up in that PC's request log ("panel", "mcp"...)."""
+    client: how the request shows up in that PC's request log ("panel", "mcp"...).
+    conv: names the conversation for that PC's saved KV caches (kv_cache); the done stats then say what happened
+    ("kv": memory | restored | mismatch | none)."""
     from .llm_proxy import abase_url
     settings = settings or {}
     url = await abase_url(pc, port, f"{client}@{CFG['name']}")
@@ -204,7 +229,11 @@ async def complete(messages, pc=None, port=None, model=None, settings=None, tool
     calls = {}  # tool call index -> {"id", "name", "arguments"}
     async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=900)) as c:
         try:
-            async with c.stream("POST", f"{url}/v1/chat/completions", json=body, headers=_auth()) as r:
+            hdr = {**_auth(), **({"x-ikiz-conv": conv} if conv else {})}
+            async with c.stream("POST", f"{url}/v1/chat/completions", json=body, headers=hdr) as r:
+                for k in ("x-ikiz-kv", "x-ikiz-kv-ms", "x-ikiz-kv-tokens"):
+                    if r.headers.get(k):
+                        stats[k[7:].replace("-", "_")] = r.headers[k]
                 if r.status_code != 200:
                     text = (await r.aread()).decode("utf-8", "replace")
                     try:
@@ -260,6 +289,9 @@ async def complete(messages, pc=None, port=None, model=None, settings=None, tool
         "tps": round(t["predicted_per_second"], 1) if t.get("predicted_per_second") else None,
         "pp_tps": round(t["prompt_per_second"], 1) if t.get("prompt_per_second") else None,
         "reasoning_cut": ended,
+        **({"kv": stats["kv"]} if stats.get("kv") else {}),
+        **({"kv_ms": int(stats["kv_ms"])} if str(stats.get("kv_ms") or "").isdigit() else {}),
+        **({"kv_tokens": int(stats["kv_tokens"])} if str(stats.get("kv_tokens") or "").isdigit() else {}),
     }}
 
 
@@ -330,6 +362,21 @@ def _save_settings(conv, settings):
     conv["settings"] = {k: v for k, v in settings.items() if k in keep}
 
 
+def _pin_memory(conv, block, key):
+    """The memory block (guidance + summary) a chat's system prompt gets is fixed when the chat starts: it is the
+    very start of the prompt, so a summary that changed meanwhile would make the model read the whole conversation
+    again (also from the saved KV cache, kv_cache). It is taken again when the memory switches change or when the
+    vault could not be reached at that time. Newer memory stays reachable through the memory tools."""
+    old = conv.get("hafiza_blok") or {}
+    if not block:
+        conv.pop("hafiza_blok", None)
+        return ""
+    if old.get("k") == key and old.get("text") and "Hafıza özeti alınamadı" not in old["text"]:
+        return old["text"]
+    conv["hafiza_blok"] = {"k": key, "text": block, "t": time.time()}
+    return block
+
+
 def _title_from(text):
     return re.sub(r"\s+", " ", text).strip()[:70]
 
@@ -346,6 +393,9 @@ async def send(cid, content, target, settings=None):
     memory = hafiza.client_on("sohbet", "yaz")  # the shared memory's tools (the panel's switch for this chat)
     mem_block = await hafiza.prompt_block("sohbet")  # guidance + compact summary, "" when both switches are off
 
+    mem_key = f"{int(memory)}{int(hafiza.client_on('sohbet', 'oku'))}"
+    pinned = {}
+
     def add_user(conv):
         if content:
             conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "content": content,
@@ -353,8 +403,9 @@ async def send(cid, content, target, settings=None):
             if conv["title"] == "Yeni sohbet":
                 conv["title"] = _title_from(content)
         _save_settings(conv, settings)
+        pinned["text"] = _pin_memory(conv, mem_block, mem_key)
     conv = _mutate(cid, add_user)
-    system = "\n\n".join(x for x in (settings.get("system") or "", mem_block) if x)
+    system = "\n\n".join(x for x in (settings.get("system") or "", pinned["text"]) if x)
     msgs = local_view(conv["messages"], system)
     reply = {"id": _new_id(), "role": "assistant", "author": "local", "content": "", "reasoning": "",
              "model": model_id, "model_name": (model or {}).get("name") or model_id, "pc": target.get("pc"),
@@ -371,7 +422,7 @@ async def send(cid, content, target, settings=None):
             if rnd < rounds:
                 tools = (CONSULT_TOOL if consult else []) + (hafiza.TOOLS if memory else [])
             async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings,
-                                     tools=tools or None):
+                                     tools=tools or None, conv=_conv(cid)):
                 if ev["t"] == "r":
                     reply["reasoning"] += ev["d"]
                 elif ev["t"] == "c":
@@ -528,7 +579,7 @@ async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonn
                     msgs.append({"role": "user", "content": "Devam et."})
                 try:
                     async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings,
-                                             client="debate"):
+                                             client="debate", conv=_conv(cid, "tartisma")):
                         if ev["t"] == "r":
                             msg["reasoning"] += ev["d"]
                         elif ev["t"] == "c":
@@ -590,7 +641,8 @@ async def ask_once(prompt, target, system="", settings=None, chat_id=None):
              "model": target.get("model_id"), "model_name": (model or {}).get("name") or target.get("model_id"),
              "pc": target.get("pc"), "thinking": (settings or {}).get("thinking"), "ts": time.time()}
     try:
-        async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings or {}, client="mcp"):
+        async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings or {}, client="mcp",
+                                 conv=_conv(conv["id"])):
             if ev["t"] == "r":
                 reply["reasoning"] += ev["d"]
             elif ev["t"] == "c":

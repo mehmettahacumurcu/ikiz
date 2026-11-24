@@ -168,3 +168,5 @@ dialog.llm-dirdlg { width: min(640px, 94vw); }
 .gw-steps { margin: 0; padding-left: 18px; }
 .gw-qr { background: #fff; border-radius: 8px; padding: 8px; width: 260px; max-width: 100%; }
 .gw-qr svg { width: 100%; height: auto; display: block; }
+.llm-kv { gap: 10px; flex-wrap: wrap; align-items: center; padding: 8px 12px; margin-bottom: 12px; }
+.llm-kv input[type=number] { padding: 2px 4px; }
