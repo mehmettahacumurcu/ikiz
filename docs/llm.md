@@ -187,6 +187,18 @@ cache'i modelin çalıştığı PC'de diske kaydedilir (`kv_cache.py`, klasör `
 | Model yeniden başlatıldıktan sonra | 12.4 sn (baştan okuma) | 2.0–3.8 sn (yükleme 1.4–2 sn); bir kez 9.5 sn |
 | Harness, 53k token, model yeniden başlatıldıktan sonra | 28–64 sn | 2.9–6.8 sn (yükleme 2.2–5.9 sn) |
 
+PC2'de (gemma-4-e4b, yalnız CPU, 8k context, `cache-ram 0`, ~5.9k token'lık sohbet):
+
+| Durum | İlk token |
+|---|---|
+| İlk okuma | 119.6 sn (~51 t/s) |
+| Aynı sohbette takip mesajı | 1.9 sn |
+| Başka sohbete geçip dönmek (diskten, yükleme 0.19 sn) | 1.6 sn |
+
+Bu sohbetin kayıt dosyası 254 MB, yazılması 0.15 sn sürdü. Model yeniden başlatıldıktan sonraki ölçüm PC2'de
+yapılamadı: oyun lane'leri RAM'i doldurdu ve bekçi 6 GB'ta testi durdurdu. Aynı diskten yükleme yolu PC1'de yeniden
+başlatma sonrasında ölçüldü.
+
 Yavaş PC'lerde kazanç çok daha büyük olur. PC2'de Inkling ~20 t/s prompt okur; 32k token baştan ~27 dakika
 sürerken önbellekten birkaç saniyede yüklenir. Bu PC2'de ölçülmedi.
 
