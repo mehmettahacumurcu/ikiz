@@ -39,8 +39,10 @@ CLIENTS = {  # who uses the memory; "oku" = a compact summary at the start of a 
 }
 DEFAULTS = {
     "enabled": True,
-    "owner": "PC1",  # the PC whose disk holds the vault; a PC with another name falls back to itself
-    "path": "",  # "" = <home>/Documents/ikiz-hafiza on the owner
+    # the PC whose disk holds the vault: PC2, where the local models run (PC1 is for games); a PC with another name
+    # falls back to itself
+    "owner": "PC2",
+    "path": "",  # "" = D:\ikiz-hafiza on the owner when it has a fixed D: drive, else <home>\Documents\ikiz-hafiza
     "max_note_kb": 64,
     "max_append_kb": 16,
     "summary_tokens": 800,
@@ -122,8 +124,23 @@ def is_owner():
     return owner().lower() == CFG["name"].lower()
 
 
+def _fixed_drive(letter):
+    """True for a local fixed disk (not a USB stick, network share or optical drive)."""
+    try:
+        import ctypes
+        return ctypes.windll.kernel32.GetDriveTypeW(f"{letter}:\\") == 3  # DRIVE_FIXED
+    except (AttributeError, OSError):
+        return False
+
+
+def default_path():
+    if _fixed_drive("D"):
+        return Path("D:/") / "ikiz-hafiza"
+    return Path.home() / "Documents" / "ikiz-hafiza"
+
+
 def vault():
-    p = settings()["path"] or str(Path.home() / "Documents" / "ikiz-hafiza")
+    p = settings()["path"] or str(default_path())
     return Path(os.path.expandvars(os.path.expanduser(p)))
 
 

@@ -18,7 +18,9 @@ Panel: **Hafıza** sekmesi. İçinde:
 
 ## Kasa
 
-- **Yer:** Varsayılan olarak PC1'de `C:\Users\<kullanıcı>\Documents\ikiz-hafiza`.
+- **Yer:** Varsayılan olarak **PC2**'de `D:\ikiz-hafiza`. Yerel modeller PC2'de çalışıyor, PC1 oyun için. Sahip PC'de sabit bir D: diski yoksa `Belgeler\ikiz-hafiza` kullanılır.
+  - PC1, Claude ve diğerleri kasaya ikiz üzerinden ulaşır.
+  - Adı PC2 olan bir PC tanımlı değilse her PC kendi kasasını kullanır.
   - Panelden değiştirilebilir: Hafıza → Ayarlar → "Kasanın bulunduğu PC" ve "Klasör".
   - Ayar, açık olan bütün PC'lere kaydedilir. PC'ler hangi PC'nin sahip olduğu konusunda aynı ayarı taşımalı.
 - **Biçim:** Obsidian uyumlu Markdown. Klasörü Obsidian'da "Klasörü kasa olarak aç" ile bir kez ekleyince "Obsidian'da aç" düğmesi doğrudan açar.
@@ -56,7 +58,7 @@ Panel: **Hafıza** sekmesi. İçinde:
 ## Erişim
 
 - Kasa tek PC'de yaşar. Diğer PC'lerin ajanları istekleri ona iletir: `POST /api/hafiza/op/<işlem>`.
-- Sahip PC kapalıysa araçlar hata vermez; "hafıza şu an erişilemez: PC1 kapalı ya da ulaşılamıyor" diye döner. Sohbet açılışındaki özet de tek satırlık bir notla atlanır.
+- Sahip PC kapalıysa araçlar hata vermez; "hafıza şu an erişilemez: PC2 kapalı ya da ulaşılamıyor" diye döner. Sohbet açılışındaki özet de tek satırlık bir notla atlanır.
 - **Aynı anda yazımlar:** Ajanın içinde bir kilit, ayrıca kasada bir kilit dosyası (`.ikiz/yazim.lock`) var. Böylece aynı kasayı kullanan iki süreç de üst üste yazamaz. Takılı kalan kilit 60 sn sonra kendiliğinden kalkar.
 - **Ajan erişimi kapalı PC:** Sahip PC'de Claude → "Modeller bu PC'yi kullanabilsin" kapalıysa modellerin araç çağrıları "modellere kapalı" diye reddedilir. Panel ve ikiz'in kendi özetleri çalışmaya devam eder.
 

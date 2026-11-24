@@ -26,6 +26,8 @@ BASE, TOKEN, CONFIG = sys.argv[1], sys.argv[2], sys.argv[3]
 ARGS = sys.argv[4:]
 PHASE = ARGS[ARGS.index("--phase") + 1] if "--phase" in ARGS else "1"
 MODEL = ARGS[ARGS.index("--model") + 1] if "--model" in ARGS else None
+# --owner-url: the agent of the PC that holds the vault, when the chats run on another PC's agent (forwarding test)
+OWNER = ARGS[ARGS.index("--owner-url") + 1] if "--owner-url" in ARGS else BASE
 H = {"Authorization": f"Bearer {TOKEN}"}
 c = httpx.Client(base_url=BASE, headers=H, timeout=600)
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,28 +67,39 @@ def chat(text, cid=None):
     return cid, answer.strip(), events
 
 
+def owner_api(method, path, body=None):
+    r = httpx.request(method, OWNER + path, json=body, headers=H, timeout=600)
+    if r.status_code >= 400:
+        raise RuntimeError(f"{path}: {r.status_code} {r.text[:300]}")
+    return r.json()
+
+
 def vault():
-    return Path(api("GET", "/api/hafiza")["path"])
+    return Path(owner_api("GET", "/api/hafiza")["path"])
 
 
 def phase1():
     info = api("GET", "/api/hafiza")
-    check("hafıza bu PC'de, test klasöründe", info["is_owner"] and "ikiz-hafiza" not in info["path"].lower()
-          or "test" in info["path"].lower(), info["path"])
+    if OWNER == BASE:
+        check("hafıza bu PC'de, test klasöründe", info["is_owner"] and "test" in info["path"].lower(), info["path"])
+    else:
+        o = owner_api("GET", "/api/hafiza")
+        check(f"hafıza başka PC'de ({info['owner']}), bu PC ona ikiz üzerinden ulaşıyor",
+              not info["is_owner"] and o["is_owner"] and o["here"] == info["owner"], f"{info['here']} → {o['here']}")
     cid, ans, ev = chat("Bunu hatırla: kahvemi her zaman şekersiz Türk kahvesi olarak içerim.")
     wrote = [e for e in ev if e["op"] == "hafiza_yaz" and e["ok"]]
     check("'hatırla' → model hafiza_yaz çağırdı", wrote, f"olaylar={[(e['op'], e['ok']) for e in ev]} cevap={ans[:90]!r}")
-    notes = api("GET", "/api/hafiza/notes?q=kahve")
+    notes = owner_api("GET", "/api/hafiza/notes?q=kahve")
     hit = next((n for n in notes if n["yol"].startswith("Kullanici/")), None)
     check("not kasada (Kullanici/)", hit, json.dumps(notes, ensure_ascii=False)[:200])
     if hit:
-        n = api("GET", "/api/hafiza/note?yol=" + httpx.QueryParams({"x": hit["yol"]})["x"])
+        n = owner_api("GET", "/api/hafiza/note?yol=" + httpx.QueryParams({"x": hit["yol"]})["x"])
         check("frontmatter: tur, etiketler, kaynak, tarih", n["meta"].get("tur") == "kullanici" and n["meta"].get("olusturma")
               and "sohbet" in str(n["meta"].get("kaynak")), json.dumps(n["meta"], ensure_ascii=False))
         check("git commit'i var", n["gecmis"] and "hafiza_yaz" in n["gecmis"][0]["mesaj"], str(n["gecmis"][:1]))
-        rec = api("GET", "/api/hafiza/recent?limit=5")
-        check("yazım kaynağıyla loglandı", rec and rec[0]["kaynak"].get("istemci") == "sohbet" and rec[0]["kaynak"].get("pc"),
-              json.dumps(rec[0]["kaynak"], ensure_ascii=False) if rec else "")
+        rec = [r for r in owner_api("GET", "/api/hafiza/recent?limit=10") if r["islem"] == "yaz"]
+        check("yazım kaynağıyla loglandı (istemci, model, PC)", rec and rec[0]["kaynak"].get("istemci") == "sohbet"
+              and rec[0]["kaynak"].get("pc"), json.dumps(rec[0]["kaynak"], ensure_ascii=False) if rec else "")
     cid2, ans2, _ = chat("Ne hatırlıyorsun, kahvemi nasıl içerim?")
     check("YENİ sohbet hatırlıyor (sohbet başı özet)", "şekersiz" in ans2.lower(), repr(ans2[:200]))
     out = asyncio.run(mcp_http())
@@ -102,7 +115,7 @@ def phase1():
     f = [h for h in st["history"] if h["role"] == "friday"]
     tools = [t["name"] for t in (f[-1].get("tools") or [])] if f else []
     check("Friday: 'hatırla' → hafiza_yaz", "hafiza_yaz" in tools, f"araçlar={tools} cevap={f[-1]['text'][:80] if f else None!r}")
-    rec = api("GET", "/api/hafiza/recent?limit=10")
+    rec = owner_api("GET", "/api/hafiza/recent?limit=10")
     srcs = sorted({r["kaynak"].get("istemci") for r in rec})
     check("kaynaklar ayrı görünüyor", {"sohbet", "harness:test", "friday"} <= set(srcs), str(srcs))
     leak = chat("Bunu hatırla: ev ağının wifi parolam: Modem!2024x")[1]

@@ -147,7 +147,7 @@ function hzSettings() {
     <h2 style="margin-top:0">Hafıza ayarları <span class="faint small">(açık olan tüm PC'lere kaydedilir)</span></h2>
     <div class="set-grid">
       <div class="set-f"><label>Kasanın bulunduğu PC</label><select id="hz-owner">${names.map((n) => `<option ${n === (s.owner || i.owner) ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
-      <div class="set-f" style="grid-column: span 2"><label>Klasör (boş = Belgeler\\ikiz-hafiza)</label><input id="hz-path" value="${esc(s.path || "")}" placeholder="${esc(i.path || "")}"></div>
+      <div class="set-f" style="grid-column: span 2"><label>Klasör (boş = D:\\ikiz-hafiza, D: yoksa Belgeler\\ikiz-hafiza)</label><input id="hz-path" value="${esc(s.path || "")}" placeholder="${esc(i.path || "")}"></div>
       <div class="set-f"><label>Özet en fazla (token)</label><input type="number" id="hz-tok" min="100" max="3000" step="50" value="${s.summary_tokens || 800}"></div>
     </div>
     <div class="row" style="margin:10px 0"><label class="switch"><input type="checkbox" id="hz-on" ${s.enabled !== false ? "checked" : ""}><i></i>Hafıza açık</label></div>
