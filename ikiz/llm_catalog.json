@@ -44,6 +44,7 @@
       "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
       "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
       "notes": "Varsayılan model: en hızlı ve kod testinde en iyisi (22.5/30), Türkçesi iyi. MTP spekülatif çözme ve uzman önbelleğiyle PC1'de ~150 t/s.",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "71f3cbc1f7cc0f30d09d41cfa924c0060827ebc33bf15ace7e86661e856f0160", "size": 899283584, "local": "Qwen3.6-35B-A3B-MTP-mmproj-F16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 262144,
          "speed": "64k: ~150 t/s · 256k: ~93 t/s",
@@ -51,7 +52,7 @@
            {"max": 65536, "args": {"ubatch-size": 1024, "fit": "off", "load-mode": "none", "n-cpu-moe": 23, "moe-cache-mib": 2048, "spec-type": "draft-mtp"}},
            {"max": 262144, "args": {"ubatch-size": 1024, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "n-cpu-moe": 25, "spec-type": "draft-mtp"}}
          ]},
-        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
+        {"id": "pc2", "vision_offload": false, "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
          "speed": "tahmini ~20-30 t/s (uzmanlar PC2 RAM'inde)",
          "tiers": [{"max": 65536, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0", "load-mode": "none"}}]}
       ]
@@ -68,8 +69,9 @@
       "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
       "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
       "notes": "Kalite lideri. Dense model: her token tüm ağırlıkları kullanır; PC1'e tam sığmaz, iki GPU'ya bölününce uzun context açılır. 256k: KV q4_0, sığmayan katmanlar PC1 RAM'inde; 193k token'lık prompt'ta iğne testi geçti (15 Kasım). Düşünme reasoning_effort ile (low/medium/xhigh), kapalı = enable_thinking false.",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e", "size": 927607488, "local": "Qwen3.8-27B-mmproj-F16.gguf"},
       "profiles": [
-        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 262144,
+        {"id": "pc1+pc2", "vision_offload": false, "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 262144,
          "speed": "kısa ~25 t/s · 32k ~21 t/s · 131k ~12 t/s · 256k: kısa ~10 t/s, 193k derinlikte ~7 t/s (193k prompt ~12 dk)",
          "tiers": [
            {"max": 131072, "args": {"ubatch-size": 512, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "device": "CUDA0,RPC0", "n-gpu-layers": 99, "tensor-split": "68,32"}},
@@ -92,6 +94,7 @@
       "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
       "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
       "notes": "Daha küçük quant: tamamı PC1 GPU'sunda, RPC gecikmesi yok. Kalite Q4'ten biraz düşük.",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e", "size": 927607488, "local": "Qwen3.8-27B-mmproj-F16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
          "speed": "tahmini ~40-45 t/s",
@@ -109,11 +112,12 @@
       "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
       "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
       "notes": "Türkçe için en güçlü aday. Uzmanların bir kısmı CPU'da (llama.cpp --fit ayarlar).",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f", "size": 1193058784, "local": "gemma-4-26B-A4B-it-mmproj-F16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
          "speed": "tahmini ~90-120 t/s",
          "tiers": [{"max": 32768, "args": {"load-mode": "none"}}, {"max": 65536, "args": {"load-mode": "none", "cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]},
-        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
+        {"id": "pc2", "vision_offload": false, "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
          "speed": "tahmini ~20-30 t/s",
          "tiers": [{"max": 32768, "args": {"load-mode": "none", "cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]}
       ]
@@ -129,8 +133,9 @@
       "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
       "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
       "notes": "Dense; iki GPU'ya bölünür. Yerleşim ölçülmedi (llama.cpp --fit böler).",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "6edcca228213c28d3567a35d22f849eea52d8360875093851959adf5d2f270eb", "size": 1198957024, "local": "gemma-4-31B-it-mmproj-F16.gguf"},
       "profiles": [
-        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 16384, "ctx_max": 32768,
+        {"id": "pc1+pc2", "vision_offload": false, "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 16384, "ctx_max": 32768,
          "speed": "tahmini ~15-22 t/s",
          "tiers": [{"max": 32768, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0", "device": "CUDA0,RPC0", "ubatch-size": 512}}]}
       ]
@@ -207,6 +212,7 @@
       "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
       "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
       "notes": "Orta boy, tamamı PC1 GPU'sunda.",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e", "size": 175115840, "local": "gemma-4-12b-it-mmproj-F16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
          "speed": "tahmini ~60-80 t/s", "tiers": [{"max": 65536, "args": {}}]}
@@ -223,8 +229,9 @@
       "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
       "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
       "notes": "PC2'nin 8 GB GPU'suna sığan Gemma; context kısa.",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e", "size": 175115840, "local": "gemma-4-12b-it-mmproj-F16.gguf"},
       "profiles": [
-        {"id": "pc2", "label": "PC2 tek (tam GPU)", "host": "PC2", "rpc": [], "ctx_default": 8192, "ctx_max": 16384,
+        {"id": "pc2", "vision_offload": false, "label": "PC2 tek (tam GPU)", "host": "PC2", "rpc": [], "ctx_default": 8192, "ctx_max": 16384,
          "speed": "tahmini ~35-45 t/s", "tiers": [{"max": 16384, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]}
       ]
     },
@@ -240,8 +247,9 @@
       "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
       "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
       "notes": "PC2'nin ana modeli: tamamı 3060 Ti'de.",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f", "size": 918166080, "local": "Qwen3.5-9B-mmproj-F16.gguf"},
       "profiles": [
-        {"id": "pc2", "label": "PC2 tek (tam GPU)", "host": "PC2", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
+        {"id": "pc2", "vision_offload": false, "label": "PC2 tek (tam GPU)", "host": "PC2", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
          "speed": "tahmini ~45-60 t/s", "tiers": [{"max": 16384, "args": {}}, {"max": 32768, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]},
         {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
          "speed": "tahmini ~100+ t/s", "tiers": [{"max": 131072, "args": {}}]}
@@ -258,8 +266,9 @@
       "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
       "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
       "notes": "Hızlı, küçük model; basit işler için.",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "ddf46c21d7078e95338cfc22306b19b276a29a5ad089023449dd54d4b6170a51", "size": 990372672, "local": "gemma-4-E4B-it-mmproj-F16.gguf"},
       "profiles": [
-        {"id": "pc2", "label": "PC2 tek (tam GPU)", "host": "PC2", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
+        {"id": "pc2", "vision_offload": false, "label": "PC2 tek (tam GPU)", "host": "PC2", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
          "speed": "tahmini ~60+ t/s", "tiers": [{"max": 32768, "args": {}}]}
       ]
     },
@@ -299,8 +308,9 @@
       "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
       "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
       "notes": "En büyük model; iki PC'nin GPU'su ve RAM'i birlikte gerekir. Yavaş (~6 t/s), uzun context pratik değil.",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "691af71bd41d437ce4a1d989f589c4b492237d702b33819ed8f897f9fae6e725", "size": 908724960, "local": "Qwen3.5-122B-A10B-mmproj-F16.gguf"},
       "profiles": [
-        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC, GPU+RAM)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 131072,
+        {"id": "pc1+pc2", "vision_offload": false, "label": "PC1 + PC2 (RPC, GPU+RAM)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 131072,
          "speed": "~6 t/s, prompt ~55-60 t/s",
          "tiers": [{"max": 131072, "args": {"ubatch-size": 512, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "device": "RPC0,RPC1,CUDA0", "n-gpu-layers": 99, "tensor-split": "5,15,29", "override-tensor": "blk\\.(29|3[0-9]|4[0-8])\\.ffn_(up|down|gate)_exps=CPU"}}]}
       ]
@@ -315,6 +325,7 @@
       "ctx_train": 131072,
       "thinking": {"type": "system", "template": "Reasoning strength: {level}", "map": {"low": "low", "medium": "medium", "high": "xhigh"}, "default": "medium"},
       "notes": "Meta'nın Ağustos 2026 dense modeli (Apache-2.0). Ajan ve araç işlerinde güçlü. Düşünme gücü sistem mesajıyla seçilir (kapatılamaz); sohbet uygulamalarında modelin varsayılanı geçerli. Hızlar tahmini.",
+      "vision": {"path": "mmproj-Muse-Glimmer-30B-Q8_0.gguf", "sha256": "01ff73c95108e1754a4c145176c6d3ba44338942285cb87dcac7f4f193192ea2", "size": 2051685088, "local": "mmproj-Muse-Glimmer-30B-Q8_0.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 16384, "ctx_max": 32768,
          "speed": "tahmini ~35-45 t/s", "tiers": [{"max": 32768, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]}
@@ -330,8 +341,9 @@
       "ctx_train": 131072,
       "thinking": {"type": "system", "template": "Reasoning strength: {level}", "map": {"low": "low", "medium": "medium", "high": "xhigh"}, "default": "medium"},
       "notes": "Daha kaliteli quant; iki GPU'ya bölünür, uzun context açılır. Hızlar tahmini.",
+      "vision": {"path": "mmproj-Muse-Glimmer-30B-Q8_0.gguf", "sha256": "01ff73c95108e1754a4c145176c6d3ba44338942285cb87dcac7f4f193192ea2", "size": 2051685088, "local": "mmproj-Muse-Glimmer-30B-Q8_0.gguf"},
       "profiles": [
-        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 131072,
+        {"id": "pc1+pc2", "vision_offload": false, "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 131072,
          "speed": "tahmini ~18-24 t/s",
          "tiers": [{"max": 131072, "args": {"ubatch-size": 512, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "on", "fit-target": 1024, "load-mode": "none", "device": "CUDA0,RPC0"}}]}
       ]
@@ -346,8 +358,9 @@
       "ctx_train": 262144,
       "thinking": {"type": "effort", "kwarg": "reasoning_effort", "map": {"off": "none", "low": "low", "medium": "medium", "high": "high"}, "default": "low"},
       "notes": "Büyük MoE (Apache-2.0); Qwen3.5-122B'nin yerine düşünülebilir. İki GPU + PC1 RAM; uzmanların çoğu RAM'de. Hızlar tahmini.",
+      "vision": {"path": "mmproj-F16.gguf", "sha256": "8afb53096537664e248a0b4a9240c25677bb0f8a8cb5a5aad3cd1d608776a4e7", "size": 857078496, "local": "Mistral-Small-4-119B-2603-mmproj-F16.gguf"},
       "profiles": [
-        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC + PC1 RAM)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 65536,
+        {"id": "pc1+pc2", "vision_offload": false, "label": "PC1 + PC2 (RPC + PC1 RAM)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 65536,
          "speed": "tahmini ~8-15 t/s",
          "tiers": [{"max": 65536, "args": {"ubatch-size": 512, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "on", "fit-target": 1024, "device": "CUDA0,RPC0"}}]}
       ]
@@ -385,6 +398,7 @@
       "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "notes": "Thinking Machines Lab, Apache 2.0. Kendi llama.cpp sürümüyle çalışır (llama-inkling, b12617). En az düşünme (none) bile düşünmeyi tamamen kapatmaz. PC2'de çalışmaz (Q6_K uzmanları ~23 GB: PC2'de açıldığında 22.8 GB RAM kullandı, 0.6 GB boş kaldı); PC2 için IQ4_NL ya da Q5 sürümünü seç. Düşünme seviyesi yalnızca chat_template_kwargs ile gider (top_level false): llama-inkling üst düzey reasoning_effort'u kendi yorumluyor (none → 0.9).",
+      "vision": {"path": "mmproj-thinkingmachines_Inkling-2-Mini-f16.gguf", "sha256": "13d35746643982d977c5ffdb593e987768dd355b8b5531c3103d51f3f0b21df7", "size": 639348512, "local": "mmproj-thinkingmachines_Inkling-2-Mini-f16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
          "speed": "ölçüldü: üretim ~35 t/s (128k dolu: 27 t/s), prompt 130-180 t/s; 126k iğne testi geçti",
@@ -412,8 +426,9 @@
       "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "notes": "Q6_K ile aynı model, ~3.5 GB daha az RAM ister (PC2 yedeği). Thinking Machines Lab, Apache 2.0. Kendi llama.cpp sürümüyle çalışır (llama-inkling, b12617). En az düşünme (none) bile düşünmeyi tamamen kapatmaz. Düşünme seviyesi yalnızca chat_template_kwargs ile gider (top_level false): llama-inkling üst düzey reasoning_effort'u kendi yorumluyor (none → 0.9).",
+      "vision": {"path": "mmproj-thinkingmachines_Inkling-2-Mini-f16.gguf", "sha256": "13d35746643982d977c5ffdb593e987768dd355b8b5531c3103d51f3f0b21df7", "size": 639348512, "local": "mmproj-thinkingmachines_Inkling-2-Mini-f16.gguf"},
       "profiles": [
-        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
+        {"id": "pc2", "vision_offload": false, "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
          "speed": "ölçüldü (PC2, 400k): üretim ~9 t/s, prompt ~15-18 t/s; 22.7k iğne testi geçti",
          "note": "Tüm uzmanlar RAM'de ve CPU'da (--no-op-offload); GPU'da 6.9 GB (400k). PC2'de ~20 GB boş RAM ister: Unreal gibi büyük uygulamalar açıkken diskten sayfalanır ve çok yavaşlar.",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
@@ -437,13 +452,14 @@
       "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "notes": "PC2'nin boş RAM'ine diske taşmadan sığan en yüksek quant (uzmanlar ~14 GB). 400k: tamamı RAM'de. 1M (1,048,576) için: KV (q4_0, 9.2 GB) RAM'de, uzmanlar RAM'de; bu PC2'nin 32 GB'ına sığmıyor (ölçüldü: sayfalama başlıyor). Düşünme seviyesi yalnızca chat_template_kwargs ile gider (top_level false): llama-inkling üst düzey reasoning_effort'u kendi yorumluyor (none → 0.9).",
+      "vision": {"path": "mmproj-thinkingmachines_Inkling-2-Mini-f16.gguf", "sha256": "13d35746643982d977c5ffdb593e987768dd355b8b5531c3103d51f3f0b21df7", "size": 639348512, "local": "mmproj-thinkingmachines_Inkling-2-Mini-f16.gguf"},
       "profiles": [
-        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
+        {"id": "pc2", "vision_offload": false, "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
          "speed": "ölçüldü (PC2, 400k): üretim ~12 t/s (13k dolu: 12.3), prompt ~20 t/s; 13.3k iğne testi geçti; ~40 sn'de yüklenir",
          "note": "Uzmanlar RAM'de ve CPU'da (--no-op-offload). Ölçüm: süreç ~15 GB RAM, ~7.8 GB boş kaldı (23.6 GB boşken açıldı), GPU 7.7/8 GB; diske taşma yok. 19.9 GB boşken ilk uzun istekte boş RAM 5.5 GB'a indi: rahat çalışması için ~21 GB boş RAM gerekir (diğer uygulamaları kapat). Uzun bağlamda düşünme düşük, yanıt sınırı yüksek olmalı (≥1500-2000 token): düşünme bütçeyi yiyip cevabı kesebiliyor.",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
                     "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]},
-        {"id": "pc2-1m", "label": "PC2 tek (1M)", "host": "PC2", "rpc": [], "ctx_default": 1048576, "ctx_max": 1048576,
+        {"id": "pc2-1m", "vision_offload": false, "label": "PC2 tek (1M)", "host": "PC2", "rpc": [], "ctx_default": 1048576, "ctx_max": 1048576,
          "speed": "ölçüldü (PC2, 1M, kısa prompt): üretim ~6.5 t/s, prompt ~4 t/s; RAM'e sığmıyor",
          "experimental": "PC2'de sığmıyor: diğer uygulamalar kapalıyken (23.6 GB boş) bile ilk istekte süreç ~23 GB'a çıktı, boş RAM 0.5 GB'a indi ve sayfalama başladı; test durduruldu. 1M için 400k profilini kullan ya da daha çok RAM'i olan bir PC gerekir.",
          "note": "KV RAM'de (--no-kv-offload), uzmanlar CPU'da; GPU'da ağırlık 1.3 GB + hesap 5.7 GB.",
@@ -469,6 +485,7 @@
       "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "notes": "Sansürsüz: AtomicChat'in rank-1 LoRA'sı (44 MB) Q6_K tabanın üstüne uygulanır (--lora); taban dosya Inkling 2 Mini ile ortak. Yayıncının ölçümü: ret 81/81 → 0, KL 0.0078, MMLU 80.65 → 79.15. Sohbet şablonu resmi şablonla aynı. PC2'de çalışmaz (Q6_K uzmanları ~23 GB: PC2'de açıldığında 22.8 GB RAM kullandı, 0.6 GB boş kaldı); PC2 için IQ4_NL ya da Q5 sürümünü seç. Düşünme seviyesi yalnızca chat_template_kwargs ile gider (top_level false): llama-inkling üst düzey reasoning_effort'u kendi yorumluyor (none → 0.9).",
+      "vision": {"path": "mmproj-thinkingmachines_Inkling-2-Mini-f16.gguf", "sha256": "13d35746643982d977c5ffdb593e987768dd355b8b5531c3103d51f3f0b21df7", "size": 639348512, "local": "mmproj-thinkingmachines_Inkling-2-Mini-f16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
          "experimental": "Topluluk sansürsüz sürümü (LoRA). PC1'de denendi: kısa sohbet, Türkçe ve 10k prompt temiz; ret davranışı ölçülmedi. LoRA üretimi yavaşlatıyor.",
@@ -497,6 +514,7 @@
       "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "notes": "Sansürsüz: OpenUncensored'ın 20 dikkat çıkış katmanına rank-2 düzenlemesi (Abiray GGUF, imatrix). Yayıncının ölçümü: ret 32/32 → 0, MMLU 78.95 → 79.47. Sohbet şablonu resmi şablonla aynı. PC2'de çalışmaz (Q6_K uzmanları ~21.5 GB; aynı boydaki Inkling Q6_K PC2'de 22.8 GB RAM kullandı, 0.6 GB boş kaldı); PC2 için IQ4_NL ya da Q5 sürümünü seç. Düşünme seviyesi yalnızca chat_template_kwargs ile gider (top_level false): llama-inkling üst düzey reasoning_effort'u kendi yorumluyor (none → 0.9).",
+      "vision": {"path": "mmproj-Inkling-2-Mini-Uncensored-BF16.gguf", "sha256": "887d47ddd19cc6582b681a9bf5b80734e2453dd02f705b58f27481274df3cb87", "size": 641806496, "local": "mmproj-Inkling-2-Mini-Uncensored-BF16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
          "experimental": "Topluluk sansürsüz sürümü. PC1'de denendi: kısa sohbet, Türkçe ve 10k prompt temiz; ret davranışı ölçülmedi.",
@@ -525,8 +543,9 @@
       "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "notes": "OpenUncensored sürümünün Q5_K_M'i (PC2 için, ~3.4 GB daha az RAM). Sohbet şablonu resmi şablonla aynı. Düşünme seviyesi yalnızca chat_template_kwargs ile gider (top_level false): llama-inkling üst düzey reasoning_effort'u kendi yorumluyor (none → 0.9).",
+      "vision": {"path": "mmproj-Inkling-2-Mini-Uncensored-BF16.gguf", "sha256": "887d47ddd19cc6582b681a9bf5b80734e2453dd02f705b58f27481274df3cb87", "size": 641806496, "local": "mmproj-Inkling-2-Mini-Uncensored-BF16.gguf"},
       "profiles": [
-        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
+        {"id": "pc2", "vision_offload": false, "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
          "speed": "ölçüldü (PC2, 400k): üretim ~9.5-10 t/s, prompt ~20 t/s; 13.3k iğne testi geçti; ~40 sn'de yüklenir (dosya önbellekteyse ~8 sn)",
          "note": "Tüm uzmanlar RAM'de ve CPU'da (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV. Ölçüm: süreç ~18.8 GB RAM, ~4.3 GB boş kaldı (23.6 GB boşken), GPU 7.5/8 GB; diske taşma yok. Rahat çalışması için ~25 GB boş RAM gerekir. Unreal, oyunlar ve büyük uygulamalar kapalıyken çalıştır. Uzun bağlamda düşünme düşük, yanıt sınırı yüksek olmalı (≥1500-2000 token).",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
@@ -545,6 +564,7 @@
       "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
       "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
       "notes": "Sansürsüz (heretic). Kartta ölçülmüş kalite var: ret 83→10/100, MMLU 83.71→83.39. MTP korunmuş.",
+      "vision": {"path": "Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-mmproj-BF16.gguf", "sha256": "d6050bb82a0187e1b0655f1c5daef60c9479273fbd7402ff25d3137df2e071ce", "size": 902822112, "local": "Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-mmproj-BF16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 262144,
          "speed": "tahmini ~140-150 t/s (Qwen3.6 ayarlarıyla)",
@@ -566,6 +586,7 @@
       "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
       "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
       "notes": "Abliterated (huihui-ai). Kalite ölçümü yok.",
+      "vision": {"path": "mmproj-model-f16.gguf", "sha256": "41578def81dbfd5c193f3b4633f9ab45e3c85f116442d6b2025464082f201d6d", "size": 899283104, "local": "Huihui-Qwen3.6-35B-A3B-abliterated-MTP-mmproj-model-f16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 262144,
          "speed": "tahmini ~140-150 t/s",
@@ -587,10 +608,11 @@
       "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
       "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
       "notes": "Abliterated (huihui-ai). IQ4_XS: PC1'e kısa context'le tam sığar; uzun context için PC2 ile birlikte.",
+      "vision": {"path": "mmproj-model-bf16.gguf", "sha256": "c9a09064683620bea3d3bfed5d4462e1a97a7d2fff7e5045d6862a0a85eeb5b5", "size": 931145888, "local": "Huihui-Qwen3.8-27B-abliterated-mmproj-model-bf16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 8192, "ctx_max": 16384,
          "speed": "tahmini ~40-45 t/s", "tiers": [{"max": 16384, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]},
-        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 262144,
+        {"id": "pc1+pc2", "vision_offload": false, "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 32768, "ctx_max": 262144,
          "speed": "tahmini ~21-25 t/s; 256k'da ~10 t/s",
          "tiers": [
            {"max": 131072, "args": {"ubatch-size": 512, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "off", "load-mode": "none", "device": "CUDA0,RPC0", "n-gpu-layers": 99, "tensor-split": "68,32"}},
@@ -610,8 +632,9 @@
       "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5},
       "sampling_think": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
       "notes": "Sansürsüz (agresif). IQ4_XS, 256k reçetesine uygun boyutta. Bağımsız ölçüm yok; ölçümde birinci olan orcarouter sürümü Hugging Face hesabı istediği için katalogda değil.",
+      "vision": {"path": "mmproj-Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-BF16.gguf", "sha256": "5681b690bcb8eb10cd28d62d078cb4e01521a3ea4880a3fc7d54de72de2dd142", "size": 931146624, "local": "Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-mmproj-Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-BF16.gguf"},
       "profiles": [
-        {"id": "pc1+pc2", "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 65536, "ctx_max": 262144,
+        {"id": "pc1+pc2", "vision_offload": false, "label": "PC1 + PC2 (RPC)", "host": "PC1", "rpc": ["PC2"], "ctx_default": 65536, "ctx_max": 262144,
          "speed": "tahmini ~20-25 t/s kısa; 256k'da ~10 t/s",
          "tiers": [
            {"max": 131072, "args": {"ubatch-size": 512, "cache-type-k": "q8_0", "cache-type-v": "q8_0", "fit": "on", "fit-target": 1024, "load-mode": "none", "device": "CUDA0,RPC0", "ctx-checkpoints": 4}},
@@ -630,6 +653,7 @@
       "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
       "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
       "notes": "Abliterated (huihui-ai), QAT tabanlı.",
+      "vision": {"path": "mmproj-model-bf16.gguf", "sha256": "966dbada52d2dd1ab1e3a6faa393ca6242df881bb404286a3c4619fd9c760212", "size": 1194827872, "local": "Huihui-gemma-4-26B-A4B-it-qat-q4_0-unquantized-abliterated-mmproj-model-bf16.gguf"},
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
          "speed": "tahmini ~90-120 t/s",
@@ -647,8 +671,9 @@
       "thinking": {"type": "toggle", "kwarg": "enable_thinking", "default": "off"},
       "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "min_p": 0.0},
       "notes": "Abliterated (huihui-ai). PC2'de birkaç katman CPU'ya taşabilir.",
+      "vision": {"path": "mmproj-model-bf16.gguf", "sha256": "bd94de2c9e403f851cc3841ffd45c478c3530072dfb006476534d18825e0bc84", "size": 175115776, "local": "Huihui-gemma-4-12B-it-qat-q4_0-unquantized-abliterated-mmproj-model-bf16.gguf"},
       "profiles": [
-        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 8192, "ctx_max": 16384,
+        {"id": "pc2", "vision_offload": false, "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 8192, "ctx_max": 16384,
          "speed": "tahmini ~25-40 t/s", "tiers": [{"max": 16384, "args": {"cache-type-k": "q8_0", "cache-type-v": "q8_0"}}]},
         {"id": "pc1", "label": "PC1 tek (tam GPU)", "host": "PC1", "rpc": [], "ctx_default": 32768, "ctx_max": 65536,
          "speed": "tahmini ~70-90 t/s", "tiers": [{"max": 65536, "args": {}}]}

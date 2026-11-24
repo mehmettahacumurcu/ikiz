@@ -229,6 +229,9 @@ def config_text(s, base, api_key, bridge=None):
         f"  base_url: {_y(base + '/v1')}",
         f"  api_key: {_y(api_key)}",
         f"  context_length: {int(s['ctx'])}",
+        # photos from Telegram / WhatsApp go to the model as pixels when it can see (its catalog entry has a vision
+        # projector; ikiz starts it with --mmproj once that file is downloaded)
+        f"  supports_vision: {'true' if m.get('vision') else 'false'}",
         "platform_toolsets:",
         f"  telegram: {_y(tools)}",
         f"  whatsapp: {_y(tools)}",

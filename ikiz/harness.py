@@ -227,6 +227,12 @@ def _model_cfg(m, ctx):
     return think, min(32768, max(4096, ctx // 2))
 
 
+def _vision(m):
+    """The model can see images: its catalog entry has a vision projector (ikiz starts it with --mmproj when that
+    file is downloaded; without it an image request fails and the harness says so)."""
+    return bool(m.get("vision"))
+
+
 def _opencode(m, base, ctx, session):
     home = toolbox.home_dir("opencode")
     think, out = _model_cfg(m, ctx)
@@ -235,6 +241,9 @@ def _opencode(m, base, ctx, session):
         "provider": {"ikiz": {"npm": "@ai-sdk/openai-compatible", "name": "ikiz (yerel model)",
                               "options": {"baseURL": f"{base}/v1", "apiKey": llm.api_key()},
                               "models": {m["id"]: {"name": m["name"], "tool_call": True, "reasoning": think,
+                                                   "attachment": _vision(m),
+                                                   "modalities": {"input": ["text", "image"] if _vision(m) else ["text"],
+                                                                  "output": ["text"]},
                                                    "limit": {"context": ctx, "output": out}}}}},
         "model": f"ikiz/{m['id']}", "small_model": f"ikiz/{m['id']}",
         "mcp": {"ikiz-claude": {"type": "local", "command": [_python(), str(MCP_LOCAL)], "enabled": True,
@@ -296,7 +305,8 @@ def _pi(m, base, ctx, session):
         "baseUrl": f"{base}/v1", "api": "openai-completions", "apiKey": llm.api_key(),
         # the thinking level is set when ikiz starts the server; pi must not send its own reasoning fields
         "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": False},
-        "models": [{"id": m["id"], "name": m["name"], "reasoning": think, "input": ["text"],
+        "models": [{"id": m["id"], "name": m["name"], "reasoning": think,
+                    "input": ["text", "image"] if _vision(m) else ["text"],
                     "contextWindow": ctx, "maxTokens": out}]}}}
     (home / "models.json").write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding="utf-8")
     mcp = {"mcpServers": {"ikiz-claude": {"command": _python(), "args": [str(MCP_LOCAL)], "env": _mcp_env("pi", m),
@@ -327,6 +337,7 @@ def _hermes(m, base, ctx, session):
         f"  base_url: {_yaml_str(base + '/v1')}\n"
         f"  api_key: {_yaml_str(llm.api_key())}\n"
         f"  context_length: {ctx}\n"
+        f"  supports_vision: {'true' if _vision(m) else 'false'}\n"
         # Hermes adds agent.environment_hint to its system prompt: the shared memory's guidance + summary
         + (f"agent:\n  environment_hint: {_yaml_str(mem)}\n" if mem else "")
         + "mcp_servers:\n"

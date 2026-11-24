@@ -10,10 +10,12 @@ complete() is the model-calling layer (any llama-server on the LAN, OpenAI-style
 the history. Both yield small event dicts: {"t": "r"|"c", "d": text} for reasoning/content deltas, then "done".
 """
 import asyncio
+import base64
 import json
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -122,6 +124,7 @@ def delete(cid):
     except (FileNotFoundError, ValueError):
         pcs = set()
     _path(cid).unlink(missing_ok=True)
+    shutil.rmtree(_files_dir(cid), ignore_errors=True)  # its images
     if pcs:  # its saved KV caches (on the PCs whose models answered) go too
         threading.Thread(target=_forget_kv, args=(cid, pcs), daemon=True).start()
     return {"ok": True}
@@ -146,12 +149,80 @@ def _conv(cid, kind=""):
 
 def truncate(cid, msg_id):
     """Drops msg_id and everything after it (edit / regenerate)."""
+    dropped = []
+
     def fn(c):
         idx = next((i for i, m in enumerate(c["messages"]) if m["id"] == msg_id), None)
         if idx is None:
             raise LookupError("Mesaj bulunamadı")
+        dropped.extend(c["messages"][idx:])
         c["messages"] = c["messages"][:idx]
-    return _mutate(cid, fn)
+    conv = _mutate(cid, fn)
+    for m in dropped:
+        for img in m.get("images") or []:
+            (_files_dir(cid) / img["file"]).unlink(missing_ok=True)
+    return conv
+
+
+# ---- images in chats ---------------------------------------------------------------------------
+# An image is kept as a file beside the chat (llm-chats/<chat id>/<message id>-<n>.<ext>); the message only names it:
+#   "images": [{"file", "name", "type"}]
+# The panel sends images as data URLs (it shrinks them first); other callers (Friday, e-mail attachments) use
+# save_images() / send(images=...) the same way.
+
+IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
+MAX_IMAGES = 6
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+_DATA_URL = re.compile(r"^data:(image/[a-z+.-]+);base64,(.+)$", re.S)
+
+
+def _files_dir(cid):
+    _path(cid)  # validates the id
+    return CHAT_DIR / cid
+
+
+def save_images(cid, msg_id, images):
+    """images: [{"name"?, "data": "data:image/...;base64,..."}] -> [{"file", "name", "type"}] (written to disk)."""
+    images = list(images or [])
+    if len(images) > MAX_IMAGES:
+        raise ValueError(f"Bir mesajda en çok {MAX_IMAGES} resim olabilir")
+    out = []
+    for n, img in enumerate(images):
+        m = _DATA_URL.match((img or {}).get("data") or "")
+        if not m or m.group(1) not in IMAGE_TYPES:
+            raise ValueError("Resim PNG, JPEG, WebP ya da GIF olmalı")
+        try:
+            raw = base64.b64decode(m.group(2))
+        except ValueError:
+            raise ValueError("Resim okunamadı") from None
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise ValueError(f"Resim çok büyük (en çok {MAX_IMAGE_BYTES // (1024 * 1024)} MB)")
+        d = _files_dir(cid)
+        d.mkdir(parents=True, exist_ok=True)
+        name = f"{msg_id}-{n}.{IMAGE_TYPES[m.group(1)]}"
+        (d / name).write_bytes(raw)
+        label = re.sub(r'[\\/:*?"<>|\r\n]', "_", str(img.get("name") or name))[:80]
+        out.append({"file": name, "name": label, "type": m.group(1)})
+    return out
+
+
+def image_file(cid, name):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{4,40}-\d{1,2}\.(png|jpg|webp|gif)", name or ""):
+        raise ValueError("Geçersiz dosya adı")
+    p = _files_dir(cid) / name
+    if not p.is_file():
+        raise FileNotFoundError("Resim bulunamadı")
+    return p
+
+
+def _image_part(cid, img):
+    raw = (_files_dir(cid) / img["file"]).read_bytes()
+    return {"type": "image_url", "image_url": {"url": f"data:{img['type']};base64,{base64.b64encode(raw).decode()}"}}
+
+
+def has_images(messages):
+    return any(isinstance(m.get("content"), list) and any(isinstance(x, dict) and x.get("type") == "image_url"
+                                                            for x in m["content"]) for m in messages or [])
 
 
 # ---- calling a model ------------------------------------------------------
@@ -322,12 +393,23 @@ def _model_of(model_id):
         return None
 
 
-def local_view(messages, system=""):
+def _merge(a, b):
+    """Joins two message contents (plain text or OpenAI content parts)."""
+    if isinstance(a, str) and isinstance(b, str):
+        return a + "\n\n" + b
+
+    def parts(c):
+        return c if isinstance(c, list) else [{"type": "text", "text": c}]
+    return parts(a) + [{"type": "text", "text": "\n\n"}] + parts(b)
+
+
+def local_view(messages, system="", cid=None, vision=True):
     """The conversation as the local model sees it: its own turns are `assistant`, everything else (the user and
-    Claude, labelled) is `user`; neighbours with the same role are merged (some templates need alternation)."""
+    Claude, labelled) is `user`; neighbours with the same role are merged (some templates need alternation).
+    Images (cid given): OpenAI image parts when the model can see (vision), else a short note in the text."""
     out = [{"role": "system", "content": system}] if system else []
     for m in messages:
-        if not m.get("content"):
+        if not m.get("content") and not m.get("images"):
             continue
         author = m.get("author") or ("local" if m["role"] == "assistant" else "user")
         if author == "local":
@@ -336,8 +418,14 @@ def local_view(messages, system=""):
             role, text = "user", f"[Claude]: {m['content']}"
         else:
             role, text = "user", m["content"]
+        imgs = m.get("images") if cid and role == "user" else None
+        if imgs and vision:
+            text = ([{"type": "text", "text": text}] if text else []) + [_image_part(cid, i) for i in imgs]
+        elif imgs:
+            names = ", ".join(i.get("name") or i["file"] for i in imgs)
+            text = (text + "\n\n" if text else "") + f"[Kullanıcı resim ekledi ({names}); bu model resim göremiyor]"
         if out and out[-1]["role"] == role and role != "system":
-            out[-1]["content"] += "\n\n" + text
+            out[-1]["content"] = _merge(out[-1]["content"], text)
         else:
             out.append({"role": role, "content": text})
     return out
@@ -384,7 +472,7 @@ def _title_from(text):
     return re.sub(r"\s+", " ", text).strip()[:70]
 
 
-async def send(cid, content, target, settings=None):
+async def send(cid, content, target, settings=None, images=None):
     """Adds the user's message to conversation cid, streams the local model's answer and saves both.
     target: {"pc", "port"?, "model_id"}. Yields complete()'s events, first {"t": "start", ...}.
     settings.consult == "auto": the model gets an ask_claude tool; its questions go to Claude (llm_claude) and the
@@ -399,17 +487,23 @@ async def send(cid, content, target, settings=None):
     mem_key = f"{int(memory)}{int(hafiza.client_on('sohbet', 'oku'))}"
     pinned = {}
 
+    uid = _new_id()
+    saved = save_images(cid, uid, images) if images else []
+
     def add_user(conv):
-        if content:
-            conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "content": content,
-                                     "ts": time.time()})
+        if content or saved:
+            msg = {"id": uid, "role": "user", "author": "user", "content": content or "", "ts": time.time()}
+            if saved:
+                msg["images"] = saved
+            conv["messages"].append(msg)
             if conv["title"] == "Yeni sohbet":
-                conv["title"] = _title_from(content)
+                conv["title"] = _title_from(content) if content else "Resim"
         _save_settings(conv, settings)
         pinned["text"] = _pin_memory(conv, mem_block, mem_key)
     conv = _mutate(cid, add_user)
     system = "\n\n".join(x for x in (settings.get("system") or "", pinned["text"]) if x)
-    msgs = local_view(conv["messages"], system)
+    # images go to the model as pixels when its server has the vision projector (the panel says; default: try)
+    msgs = local_view(conv["messages"], system, cid=cid, vision=target.get("vision") is not False)
     reply = {"id": _new_id(), "role": "assistant", "author": "local", "content": "", "reasoning": "",
              "model": model_id, "model_name": (model or {}).get("name") or model_id, "pc": target.get("pc"),
              "thinking": settings.get("thinking"), "ts": time.time()}
@@ -485,8 +579,12 @@ async def send(cid, content, target, settings=None):
         reply["stopped"] = True
         raise
     except Exception as e:
-        reply["error"] = str(e)
-        yield {"t": "error", "error": str(e)}
+        err = str(e)
+        if has_images(msgs) and re.search(r"image|mmproj|multimodal|vision", err, re.I):
+            err = ("Bu model şu an resim göremiyor: görsel dosyası indirilmemiş ya da model onsuz başlatılmış "
+                   f"(Modeller'de 'Görsel dosyasını indir', sonra modeli yeniden başlat). Ayrıntı: {err[:200]}")
+        reply["error"] = err
+        yield {"t": "error", "error": err}
     finally:
         _append(cid, reply)
 

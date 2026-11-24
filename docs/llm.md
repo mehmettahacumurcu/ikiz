@@ -140,6 +140,53 @@ satırına çeviriyor. Bunun nedenleri:
 
 `C:\llm\models.ini` ve `llm-baslat.ps1` olduğu gibi duruyor.
 
+## Görsel (resim) desteği
+
+Kataloğun 25 modeli resim görebilir:
+- Qwen3.6, Qwen3.8, Qwen3.5 (9B, 122B);
+- Gemma 4 (E4B, 12B, 26B-A4B, 31B);
+- Mistral Small 4, Muse Glimmer;
+- Inkling 2 Mini ve sansürsüz/abliterated türevleri.
+
+Bu modeller "görsel" etiketini taşır; Modeller'de "Görsel" filtresiyle bulunur. Görmeyenler: gpt-oss, Qwen3-Coder,
+Qwen3-30B-Instruct, Qwen3-Next, Nex.
+
+- **Görsel dosyası (mmproj):**
+  - Her modelin kendi resmi Hugging Face reposundaki vision projector'ı, katalogda modelin revizyonuna sabit ve
+    sha256'lı olarak durur (`"vision"`).
+  - İsteğe bağlıdır: model onsuz da "indirilmiş" sayılır, yalnızca resim göremez.
+  - Model indirilirken birlikte iner. Zaten indirilmiş modellerde "Görsel dosyasını indir" düğmesi çıkar
+    (0.2–2 GB).
+  - Farklı repolarda aynı adı taşıyan dosyalar (`mmproj-F16.gguf`) karışmasın diye her biri kendi adıyla saklanır
+    (ör. `Qwen3.6-35B-A3B-MTP-mmproj-F16.gguf`).
+- **Başlatma:**
+  - Dosya varsa llama-server `--mmproj` ile açılır.
+  - PC2 profillerinde ve PC1+PC2 bölünmüş profillerde GPU zaten dolu olduğu için resimler CPU'da kodlanır
+    (`--no-mmproj-offload`).
+  - Hem b12032 hem llama-inkling b12617 destekliyor. PC1'de denendi: Qwen3.6 ve Inkling 2 Mini.
+- **Sohbet:**
+  - 🖼 düğmesi, yapıştırma ya da sohbete sürükle-bırak ile mesaja en çok 6 resim eklenir.
+  - Panel resmi göndermeden önce küçültür (uzun kenar 1536 px, JPEG).
+  - Resimler sohbetin yanında dosya olarak saklanır (`llm-chats/<sohbet>/<mesaj>-<n>.jpg`); sohbet ya da mesaj
+    silinince onlar da silinir.
+  - Görmeyen bir modele resmin yalnızca adı söylenir. Görsel dosyası olmadan başlatılmış bir model resim içeren
+    isteğe hata verirse, sohbette ne yapılacağı yazar.
+  - Başka yerden gelen resimler (Friday, e-posta ekleri) aynı arayüzü kullanabilir:
+    `llm_chat.send(..., images=[{"name", "data": "data:image/...;base64,..."}])`.
+- **Harness'ler:**
+  - opencode'a `attachment: true` ve `modalities.input: ["text","image"]`, pi'ye `input: ["text","image"]`, Hermes'e
+    `model.supports_vision: true` yazılır.
+  - Goose'un bu ayarı yok; resimleri modele kendi gönderir.
+- **Mesajlaşma geçidi:** Hermes config'ine `supports_vision` yazılır. Telegram/WhatsApp'tan gelen fotoğraf modele
+  piksel olarak gider. Hermes'in yerel API sunucusuyla denendi; gerçek Telegram/WhatsApp ile denenmedi.
+- **KV önbelleği:** Resim içeren konuşmalar diske kaydedilmez ve diskten yüklenmez. Metin hazırlama resim
+  embedding'lerini yeniden kuramaz, dosya da pikselleri taşırdı. Bu konuşmalar llama-server'ın kendi bellek içi
+  önbelleğiyle çalışır.
+
+Öneri:
+- PC1: Qwen3.6 35B-A3B (hızlı, iyi görüyor; görsel dosyası 0.9 GB).
+- PC2: Gemma 4 12B (görsel dosyası 0.18 GB) ya da Inkling 2 Mini IQ4_NL (0.64 GB; RAM notuna bak).
+
 ## Sohbet önbelleği (KV, diskte)
 
 Bir sohbete geri dönünce ya da model yeniden başlatılınca uzun sohbet baştan okunmasın diye her sohbetin KV

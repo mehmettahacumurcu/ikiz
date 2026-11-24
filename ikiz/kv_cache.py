@@ -23,6 +23,8 @@ at most cap_gb in total (default 20 GB) and at least MIN_FREE_GB left on that dr
 llama-server keeps recently used prompts in RAM itself (--cache-ram): a conversation this server process already had
 is left to that (faster than the disk); the disk copy is restored for conversations it has not seen, i.e. after the
 model was restarted, or always when a profile turns the RAM cache off (cache-ram 0, e.g. PC2's Inkling profiles).
+Conversations with images are not saved or restored (their slot holds image embeddings a text prime cannot rebuild,
+and the file would carry the pixels); they run on llama-server's own in-memory cache.
 Correctness never depends on the key: a restored cache that is not this conversation's only costs time, because
 llama-server compares tokens and recomputes whatever differs.
 """
@@ -195,6 +197,15 @@ def conv_key(req, header=None):
     tools = sorted(((t.get("function") or t).get("name") or "") for t in req.get("tools") or [])
     h = hashlib.sha256(json.dumps([head, tools], sort_keys=True, ensure_ascii=False, default=str).encode())
     return "h-" + h.hexdigest()[:24]
+
+
+def has_images(req):
+    for m in req.get("messages") or []:
+        c = m.get("content")
+        if isinstance(c, list) and any(isinstance(x, dict) and x.get("type") in ("image_url", "input_image", "image")
+                                       for x in c):
+            return True
+    return False
 
 
 def panel_conv(chat_pc, cid):
@@ -471,6 +482,10 @@ async def _before(req, conv_header, client_name):
         _slot["save"].cancel()
         _slot["save"] = None
     key = conv_key(req, conv_header) if req.get("messages") else None
+    if key and has_images(req):
+        # a slot holding image embeddings is not written to or read from disk (a prime with a text prompt cannot
+        # rebuild it, and a file would carry the pixels): llama-server's own in-memory cache still serves it
+        key = None
     t.key = key
     if not key:
         t.state = "none"

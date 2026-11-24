@@ -217,8 +217,29 @@ def _size_ok(f, size):
     return not f.get("size") or size == f["size"] or size in (f.get("alt_sizes") or [])
 
 
+def vision_file(m):
+    """The model's vision projector (llama.cpp --mmproj) from the catalog, or None. Optional: a model is "ready"
+    without it and simply cannot see images then."""
+    v = m.get("vision")
+    return {**v, "role": "mmproj"} if v else None
+
+
+def all_files(m):
+    v = vision_file(m)
+    return list(m.get("files", [])) + ([v] if v else [])
+
+
+def vision_path(m):
+    v = vision_file(m)
+    if not v:
+        return None
+    hit = _local_files().get(_local_name(v).lower())
+    return hit["path"] if hit and _size_ok(v, hit["size"]) else None
+
+
 def local_state(m):
-    """Is every file of a catalog model on this PC? -> {"state": ready|partial|missing, "path", "have", "size"}"""
+    """Is every file of a catalog model on this PC? -> {"state": ready|partial|missing, "path", "have", "size",
+    "vision": ready|missing|None, "vision_size"} (the vision file does not count for "state")"""
     files = _local_files()
     have, path, missing = 0, None, False
     for i, f in enumerate(m.get("files", [])):
@@ -231,7 +252,10 @@ def local_state(m):
             missing = True
     size = sum(f.get("size") or 0 for f in m.get("files", []))
     state = "missing" if not have else "partial" if missing else "ready"
-    return {"state": state, "path": path if state == "ready" else None, "have": have, "size": size}
+    v = vision_file(m)
+    return {"state": state, "path": path if state == "ready" else None, "have": have, "size": size,
+            "vision": None if not v else "ready" if vision_path(m) else "missing",
+            "vision_size": (v or {}).get("size")}
 
 
 def _custom_id(f):
@@ -469,6 +493,11 @@ def _args_for(m, p, ctx, path, rpc_hosts, thinking=None):
             hit = _local_files().get(_local_name(f).lower())
             if hit:
                 args += ["--lora", hit["path"]]
+    mmproj = vision_path(m)  # images: the vision projector, when it is downloaded
+    if mmproj:
+        args += ["--mmproj", mmproj]
+        if p.get("vision_offload") is False:  # the GPU is full with the model there: encode images on the CPU
+            args += ["--no-mmproj-offload"]
     if rpc_hosts:
         args += ["--rpc", ",".join(rpc_hosts)]
     for k, v in opts.items():
@@ -532,7 +561,8 @@ def server_info():
     e = procs.get("server") or {}
     running = _alive("server")
     code, _ = _probe(f"http://127.0.0.1:{CFG['llm']['server_port']}/health") if running else (None, None)
-    info = {"running": running, "healthy": code == 200, "port": CFG["llm"]["server_port"]}
+    info = {"running": running, "healthy": code == 200, "port": CFG["llm"]["server_port"],
+            "vision": running and "--mmproj" in (e.get("args") or [])}
     for k in ("model_id", "model_name", "profile", "profile_label", "ctx", "rpc", "started", "exit_code", "thinking",
               "log_requests", "engine"):
         if k in e:
@@ -614,11 +644,15 @@ def download(model_id):
     if d and d["state"] == "running":
         return d
     loc = local_state(m)
-    need = loc["size"] - loc["have"]
+    vsize = loc["vision_size"] if loc["vision"] == "missing" else 0
+    if loc["state"] == "ready" and not vsize:
+        return {"state": "done", "done": loc["size"], "total": loc["size"], "speed": 0, "error": None}
+    need = loc["size"] - loc["have"] + (vsize or 0)
     free = disk_free(downloads_dir())["free_gb"]
     if free is not None and need / GB > free - 5:
         raise RuntimeError(f"Yer yok: {need / GB:.1f} GB gerekiyor, {downloads_dir()} sürücüsünde {free} GB boş")
-    downloads[model_id] = {"state": "running", "done": loc["have"], "total": loc["size"], "speed": 0, "error": None,
+    downloads[model_id] = {"state": "running", "done": loc["have"], "total": loc["size"] + (vsize or 0), "speed": 0,
+                           "error": None,
                            "file": None, "started": time.time(), "cancel": False}
     threading.Thread(target=_download, args=(m,), daemon=True).start()
     bus.emit("llm", f"Model indiriliyor: {m['name']}", f"{loc['size'] / GB:.1f} GB → {downloads_dir()}")
@@ -712,13 +746,14 @@ def _download(m):
                 os.replace(tmp / f["rel"], base / f["rel"])
             tmp.rmdir()
             _scan["files"] = None
+            _fetch_vision(m, base, st)  # an older peer does not copy it: from Hugging Face
             st.update(state="done", done=st["total"], speed=0)
             bus.emit("llm", f"Model kopyalandı: {m['name']}", f"{peer['name']}'den LAN ile → {base}", "success")
             return
         st["source"] = "Hugging Face"
         have = _local_files(max_age=0)
         done_before = 0
-        for f in m["files"]:
+        for f in all_files(m):
             name = _local_name(f)
             hit = have.get(name.lower())
             if hit and _size_ok(f, hit["size"]):
@@ -735,6 +770,18 @@ def _download(m):
         st.update(state="cancelled" if st.get("cancel") else "error", error=str(e), speed=0)
         if not st.get("cancel"):
             bus.emit("llm", f"İndirme hatası: {m['name']}", str(e), "error")
+
+
+def _fetch_vision(m, base, st):
+    v = vision_file(m)
+    if not v or vision_path(m):
+        return
+    name = _local_name(v)
+    st.update(source="Hugging Face (görsel dosyası)", file=name)
+    st["total"] = max(st.get("total") or 0, (st.get("done") or 0) + (v.get("size") or 0))
+    _fetch(_hf_url(m, v), base / name, v.get("size"), st, st.get("done") or 0)
+    _verify(v, base / name, st)
+    _scan["files"] = None
 
 
 def _fetch(url, dest, size, st, offset, parts=6):
@@ -814,8 +861,8 @@ def delete_model(model_id):
     removed = []
     files = _local_files(max_age=0)
     # a file another catalog model also uses (a shared base under a LoRA) stays
-    shared = {_local_name(f).lower() for x in catalog_data()["models"] if x["id"] != m["id"] for f in x.get("files", [])}
-    for f in m["files"]:
+    shared = {_local_name(f).lower() for x in catalog_data()["models"] if x["id"] != m["id"] for f in all_files(x)}
+    for f in all_files(m):
         hit = files.get(_local_name(f).lower())
         if hit and _local_name(f).lower() in shared:
             continue
