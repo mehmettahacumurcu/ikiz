@@ -83,6 +83,38 @@ class Signature(unittest.TestCase):
             llm._alive = alive
 
 
+class NoReuse(unittest.TestCase):
+    """Models whose server re-reads whole prompts (llama-inkling's Inkling) get no slot saving: off in the catalog,
+    and switched off for the running server when a prime turns out to be read from the start."""
+
+    def test_catalog_flag_keeps_slot_path_out(self):
+        CFG["llm"]["kv_cache"] = {"on": True}
+        ink = llm.find_model("inkling-2-mini-iq4-1m")
+        self.assertIs(ink.get("kv_cache"), False)
+        args = llm._args_for(ink, llm.profile_of(ink, "pc2"), 131072, "C:\m.gguf", [])
+        self.assertNotIn("--slot-save-path", args)
+        qwen = llm.find_model("qwen3.6-35b-a3b")
+        args = llm._args_for(qwen, llm.profile_of(qwen, "pc1"), 65536, "C:\m.gguf", [])
+        self.assertIn("--slot-save-path", args)
+
+    def test_no_reuse_turns_it_off(self):
+        saved, alive = dict(llm.procs), llm._alive
+        try:
+            llm._alive = lambda key: True
+            llm.procs["server"] = {"pid": 4242, "args": ["--slot-save-path", "C:\kv", "--parallel", "1"]}
+            CFG["llm"]["kv_cache"] = {"on": True}
+            self.assertTrue(kv_cache.active())
+            kv_cache._slot["no_reuse"] = 4242
+            self.assertFalse(kv_cache.active())
+            llm.procs["server"]["pid"] = 4243  # a new server process starts with it on again
+            self.assertTrue(kv_cache.active())
+        finally:
+            kv_cache._slot.pop("no_reuse", None)
+            llm.procs.clear()
+            llm.procs.update(saved)
+            llm._alive = alive
+
+
 class Space(unittest.TestCase):
     def setUp(self):
         kv_cache.KV_DIR.mkdir(parents=True, exist_ok=True)

@@ -475,7 +475,8 @@ def _args_for(m, p, ctx, path, rpc_hosts, thinking=None):
         if k in ("ctx-size", "rpc", "model", "host", "port", "alias", "slot-save-path") or v is None or v is False:
             continue
         args += [f"--{k}"] if v is True else [f"--{k}", str(v)]
-    if str(opts.get("parallel", 1)) == "1":  # conversations' KV caches on disk (kv_cache): one slot only
+    # conversations' KV caches on disk (kv_cache): one slot only, and not for models that cannot reuse a cache
+    if str(opts.get("parallel", 1)) == "1" and m.get("kv_cache") is not False:
         from . import kv_cache
         args += kv_cache.server_args()
     return args

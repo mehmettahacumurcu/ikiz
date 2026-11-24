@@ -199,6 +199,23 @@ Bu sohbetin kayıt dosyası 254 MB, yazılması 0.15 sn sürdü. Model yeniden b
 yapılamadı: oyun lane'leri RAM'i doldurdu ve bekçi 6 GB'ta testi durdurdu. Aynı diskten yükleme yolu PC1'de yeniden
 başlatma sonrasında ölçüldü.
 
+PC2'de Inkling 2 Mini IQ4_NL (llama-inkling b12617, 128k, ~13k token'lık sohbet):
+
+| Durum | İlk token |
+|---|---|
+| İlk okuma | 623 sn (20.9 t/s) |
+| Diskten geri yükleme (sohbet değişimi sonrası) | yükleme 0.25 sn, ama ilk token yine 624 sn |
+| Model yeniden başlatıldıktan sonra | yükleme 2.8 sn, ama ilk token yine 623 sn |
+| Farklı context ile açınca | dosya silindi, "önbellek uyumsuz" (kilit doğru çalıştı) |
+| Önbellek boyutu | 13k token: 261 MB |
+
+Sonuç: llama-inkling bu modelin belleğini yeniden kullanamıyor ("cache_reuse is not supported"). Bellekteki takip
+mesajı dahil her istekte konuşmanın tamamını baştan okuyor. Hazırlama da fazladan bir tam okuma ekliyordu
+(takip mesajı 1229 sn). Bu yüzden:
+- katalogda Inkling modelleri `"kv_cache": false` taşıyor, `--slot-save-path` almıyor;
+- bilinmeyen bir model için hazırlama isteği sohbetin tamamını baştan okursa (en az 2000 token), o model süreci için
+  hazırlama ve kaydetme kendiliğinden kapanır ve panelde bir uyarı çıkar.
+
 Yavaş PC'lerde kazanç çok daha büyük olur. PC2'de Inkling ~20 t/s prompt okur; 32k token baştan ~27 dakika
 sürerken önbellekten birkaç saniyede yüklenir. Bu PC2'de ölçülmedi.
 

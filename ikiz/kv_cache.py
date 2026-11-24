@@ -50,6 +50,7 @@ MIN_FREE_GB = 10
 # by more than STALE_TOKENS. An older copy still helps: llama-server reuses it as a prefix and reads only the rest.
 SAVE_DELAY = 30.0
 STALE_TOKENS = 2048
+NO_REUSE_MIN = 2000  # a prime this long that is read from the start means the server cannot reuse its cache
 SLOT = 0  # ikiz starts llama-server with --parallel 1
 KEY_RE = re.compile(r"^[A-Za-z0-9_-]{3,80}$")
 # server flags that change the layout or meaning of the saved KV state
@@ -125,6 +126,8 @@ def active():
     e = _server()
     if not e or not settings()["on"]:
         return False
+    if _slot.get("no_reuse") == e["pid"]:
+        return False  # this server re-reads whole prompts anyway (see _prime_then_release)
     o = _opts(e.get("args") or [])
     return bool(o.get("slot-save-path")) and str((o.get("parallel") or ["1"])[-1]) == "1"
 
@@ -616,6 +619,15 @@ async def _prime_then_release(t, acc):
                 r = await _post(c, "/completion", {"prompt": prefix, "n_predict": 0, "cache_prompt": True,
                                                    "id_slot": SLOT}, timeout=900)
                 _slot["tokens"] = r.get("tokens_evaluated") or (r.get("timings") or {}).get("prompt_n")
+                done = (r.get("timings") or {}).get("prompt_n") or 0
+                if (_slot["tokens"] or 0) >= NO_REUSE_MIN and done >= 0.9 * _slot["tokens"]:
+                    # the slot held this very conversation, yet the server read it all again: its memory cannot be
+                    # reused (llama-inkling's Inkling does this). Priming and saving would only double the work.
+                    _slot.update(no_reuse=_slot["pid"], key=None, dirty=False)
+                    from .events import bus
+                    bus.emit("llm", "Sohbet önbelleği bu modelde kapalı",
+                             "Model önceki konuşmayı yeniden kullanamıyor; her mesajda baştan okuyor.", "warn")
+                    return
         _slot.update(key=t.key, dirty=True)
     except (httpx.HTTPError, RuntimeError, OSError, KeyError, TypeError):
         # the slot still holds this conversation (prompt + reply): save that
