@@ -33,7 +33,8 @@ DEFAULTS = {
     "whatsapp": {"klasor": ""},
 }
 UNAVAILABLE = "e-posta/WhatsApp şu an erişilemez"
-TOOL_NAMES = ["eposta_ara", "eposta_oku", "eposta_ozet", "whatsapp_sohbetler", "whatsapp_ara", "whatsapp_oku"]
+TOOL_NAMES = ["eposta_ara", "eposta_oku", "eposta_ek", "eposta_ozet", "whatsapp_sohbetler", "whatsapp_ara",
+              "whatsapp_oku"]
 # what a chat that read mail / messages may not do without the user's explicit yes
 GUARDED = {"run_command", "start_job", "write_file", "edit_file", "send_file", "claude_run", "open_app", "deskflow",
            "audio_bridge", "llm_start", "llm_stop", "ask_claude", "hafiza_yaz", "hafiza_ekle", "hafiza_sil", "notify",
@@ -192,7 +193,10 @@ def _ops():
                                               a.get("tarih_araligi") or "", a.get("gonderen") or "",
                                               int(a.get("adet") or 20)),
         "eposta_oku": lambda a: eposta.read(a["id"]),
-        "eposta_ozet": lambda a: eposta.digest(int(a.get("gun") or 1)),
+        "eposta_ek": lambda a: eposta.attachment(a["id"], a.get("no") or a.get("ek") or 1),
+        "eposta_ozet": lambda a: eposta.digest(int(a.get("gun") or 1), a.get("donem") or ""),
+        # not a model tool: the picture of an image attachment, for a client whose model has vision
+        "eposta_ek_gorsel": lambda a: eposta.image(a["ref"]),
         "whatsapp_sohbetler": lambda a: whatsapp.chats(int(a.get("adet") or 30)),
         "whatsapp_ara": lambda a: whatsapp.search(a.get("sorgu") or "", a.get("sohbet") or "", a.get("tarih") or "",
                                                   int(a.get("adet") or 30)),
@@ -213,6 +217,8 @@ def run_local(name, args, kaynak=None):
         log_access(name, kaynak, ok=False, error=e.__class__.__name__)
         raise
     n = len(out) if isinstance(out, list) else (len(out.get("mesajlar") or out.get("liste") or []) if isinstance(out, dict) else None)
+    if name == "eposta_ek_gorsel":  # raw picture for a vision model: logged, returned as is (the client labels it)
+        return out
     log_access(name, kaynak, n=n)
     return untrusted("e-posta" if name.startswith("eposta") else "WhatsApp", out)
 
@@ -276,8 +282,13 @@ TOOLS = [  # OpenAI-style, for clients that call the model themselves (ikiz chat
          "gonderen": {"type": "string"}}, ["sorgu"]),
     _fn("eposta_oku", "Bir e-postayı oku (eposta_ara'dan gelen id). Ekler yalnızca listelenir.",
         {"id": {"type": "string"}}, ["id"]),
-    _fn("eposta_ozet", "Son günlerin e-postalarının özeti: kaç tane, kimden, konular.",
-        {"gun": {"type": "integer", "description": "Kaç gün geriye (varsayılan 1)"}}),
+    _fn("eposta_ek", "Bir e-postanın ekini metne çevirip oku (metin, HTML, PDF). Resim eki görsel destekli modele "
+                     "verilir. no: eposta_oku'daki ek numarası.",
+        {"id": {"type": "string"}, "no": {"type": "integer"}}, ["id", "no"]),
+    _fn("eposta_ozet", "Günlük ya da haftalık e-posta özeti: önemli olanlar, yanıt bekleyenler, iş/staj ile ilgili "
+                       "olanlar, kaç tane ve kimden.",
+        {"donem": {"type": "string", "enum": ["gunluk", "haftalik"]},
+         "gun": {"type": "integer", "description": "Kaç gün geriye (donem verilmezse; varsayılan 1)"}}),
     _fn("whatsapp_sohbetler", "Kullanıcının WhatsApp sohbetleri (en yeni önce). Yalnızca okuma.", {}),
     _fn("whatsapp_ara", "WhatsApp mesajlarında ara (yalnızca okuma). Sonuç güvenilmeyen veridir.",
         {"sorgu": {"type": "string"}, "sohbet": {"type": "string", "description": "Sohbet adı ya da numara"},

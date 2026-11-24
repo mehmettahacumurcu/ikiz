@@ -85,19 +85,73 @@ class ReadOnlyMail(Base):
         self.assertEqual([h["konu"] for h in hits], ["Cuma toplantısı"])
         m = eposta.read(hits[0]["id"])
         self.assertIn("14:00", m["metin"])
-        self.assertEqual(m["ekler"], [{"ad": "sunum.pdf", "tur": "application/pdf", "boyut": 14}])
+        self.assertEqual(m["ekler"], [{"no": 1, "ad": "sunum.pdf", "tur": "application/pdf", "boyut": 14,
+                                        "okunabilir": "pdf"}])
         self.assertEqual(eposta.search("", gonderen="ayse@example.com")[0]["id"], "INBOX:3")
-        self.assertEqual(len(eposta.search("", tarih_araligi="2")), 4)  # the 40-day-old one is left out
-        d = eposta.digest(7)
-        self.assertEqual((d["adet"], d["okunmamis"]), (4, 4))
+        self.assertEqual(len(eposta.search("", tarih_araligi="3")), 9)  # the 40-day-old one is left out
+        self.assertIn("davet ediyoruz", eposta.search("mülakat")[0]["ozet"])  # a preview line for the model
         self.assertEqual(eposta.read("INBOX:1")["metin"].count("[GİZLİ: kod]"), 1)
         with self.assertRaises(okuma.ReadError):
             eposta.read("yok")
+
+    def test_clean_text(self):
+        m = eposta.read("INBOX:6")  # a reply with the quoted history under "On ... wrote:"
+        self.assertEqual(m["metin"], "Perşembe 15:00 senin için uygun mu?\n\nMehmet")
+        self.assertGreater(m["onceki_yazisma_kisaltildi"], 3)
+        self.assertNotIn("Saygılarımızla\n--", eposta.read("INBOX:8")["metin"])  # signature cut
+        self.assertNotIn("trackingId", eposta.read("INBOX:7")["metin"])  # long tracking links shortened
+        html_mail = eposta.read("INBOX:10")["metin"]
+        self.assertNotIn("<", html_mail)
+        self.assertNotIn("p{}", html_mail)
+
+    def test_attachments(self):
+        ekler = eposta.read("INBOX:8")["ekler"]
+        self.assertEqual([e["okunabilir"] for e in ekler], ["pdf", "resim", "metin"])
+        pdf = eposta.attachment("INBOX:8", 1)
+        self.assertIn("Staj teklif mektubu", pdf["metin"])
+        self.assertEqual(pdf["sayfa"], 1)
+        self.assertEqual(eposta.attachment("INBOX:8", 3)["metin"], "Mülakat odası: 3. kat")
+        img = eposta.attachment("INBOX:8", 2)
+        self.assertTrue(img["resim"])
+        self.assertNotIn("base64", img)  # the picture itself only goes to a vision model
+        self.assertEqual(eposta.image(img["gorsel_ref"])["mime"], "image/png")
+        with self.assertRaises(okuma.ReadError):
+            eposta.attachment("INBOX:8", 9)
+        with self.assertRaises(okuma.ReadError):
+            eposta.attachment("INBOX:3", 1)  # a broken PDF: a sentence, not a crash
+
+    def test_digest(self):
+        d = eposta.digest(donem="haftalik")
+        self.assertEqual((d["donem_gun"], d["adet"], d["okunmamis"]), (7, 9, 8))
+        ids = {k: [x["id"] for x in d[k]] for k in ("onemli", "yanit_bekleyen", "is_staj")}
+        self.assertEqual(sorted(ids["onemli"]), ["INBOX:3", "INBOX:4"])  # starred; "ACİL"
+        self.assertEqual(sorted(ids["yanit_bekleyen"]), ["INBOX:6", "INBOX:8"])  # 9 was answered; 2's "?" is a link
+        self.assertEqual(sorted(ids["is_staj"]), ["INBOX:7", "INBOX:8"])  # LinkedIn; "mülakat"
+        self.assertEqual(eposta.digest(donem="gunluk")["donem_gun"], 1)
 
     def test_gmail_search_and_utf8_literal(self):
         os.environ["IKIZ_EPOSTA_SAHTE_GMAIL"] = "1"
         self.assertEqual([h["id"] for h in eposta.search("toplantısı")], ["INBOX:3"])  # non-ASCII: a literal
         self.assertEqual([h["id"] for h in eposta.search("from:ayse")], ["INBOX:3"])
+
+
+class SharedCredential(unittest.TestCase):
+    def test_keyring_format(self):
+        """The entry ikiz writes is the one python-keyring (the career assistant) reads, and the other way round."""
+        from ikiz import wincred
+        service, user = "ikiz-test-kariyer-ortak", "test@example.com"
+        try:
+            wincred.write_keyring(service, user, "uygulama sifresi")
+            self.assertEqual(wincred.read_keyring(service, user), "uygulama sifresi")
+            blob, name = wincred._read_full(service)
+            self.assertEqual((blob.decode("utf-16-le"), name), ("uygulama sifresi", user))  # keyring's format
+            wincred.write_keyring(service, "ikinci@example.com", "baska")  # a second account: keyring's compound name
+            self.assertEqual(wincred.read_keyring(service, "ikinci@example.com"), "baska")
+            self.assertEqual(wincred.read_keyring(service, user), "uygulama sifresi")
+        finally:
+            wincred.delete_keyring(service, user)
+            wincred.delete_keyring(service, "ikinci@example.com")
+        self.assertIsNone(wincred.read_keyring(service, user))
 
 
 class WhatsApp(Base):

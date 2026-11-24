@@ -1,24 +1,31 @@
-"""The user's e-mail for the local models, read only (IMAP; Gmail by default).
+"""The user's e-mail for the local models, read only (IMAP; Gmail by default), shaped so a model can understand it:
+header + clean text (HTML stripped, quoted history and signatures cut), attachments as text (plain text, PDF), image
+attachments for a vision model, and a daily / weekly digest grouped into important, waiting for a reply, work and
+internship.
 
-Set-up: the user runs `python -m ikiz.eposta_kur` on the PC that holds the data (default PC2) and types the address
-and an app password there. The password goes straight into the Windows Credential Manager (wincred, target
-"ikiz/eposta"); ikiz never shows, logs or returns it. The address is kept in <ikiz>/eposta.json.
+Credentials: ONE Gmail app password for ikiz and the career assistant (C:\\kariyer-asistani, which scans job mail):
+the python-keyring entry "kariyer-asistani-gmail" / <address> in the Windows Credential Manager (wincred.read_keyring).
+The address comes from <ikiz>/eposta.json, else from the assistant's own gmail.json. The user types the password in
+`python -m ikiz.eposta_kur` (getpass) or in the assistant's `python -m ilan.gmail_kurulum` - whichever runs first;
+the other finds it. ikiz never shows, writes or logs the password.
 
 Read only, by construction:
 - mailboxes are opened with EXAMINE (imaplib select(readonly=True));
 - bodies and headers are fetched with BODY.PEEK[...] only, so unread mail stays unread;
 - no STORE / COPY / MOVE / EXPUNGE / APPEND is ever sent;
-- attachments are listed (name, type, size), never saved or opened.
+- attachments are turned into text in memory, never saved or opened by a program.
 Mail text is masked (one-time codes, reset/verification links, secrets) and labelled untrusted (okuma.py).
 
 IKIZ_EPOSTA_SAHTE=<folder>: tests only - a fake IMAP server backed by .eml files (eposta_sahte.py).
 """
+import base64
 import datetime as dt
 import email
 import email.policy
 import email.utils
 import html
 import imaplib
+import io
 import json
 import os
 import re
@@ -27,30 +34,69 @@ from collections import Counter
 from .config import ROOT
 from .okuma import ReadError, mask, parse_range
 
-CRED = "ikiz/eposta"
+KEYRING_SERVICE = "kariyer-asistani-gmail"  # shared with the career assistant (ilan/gmail.py KEYRING_SERVIS)
 CONF = ROOT / "eposta.json"
 MAX_TEXT = 12000
+MAX_ATTACH_TEXT = 20000
+MAX_IMAGE = 4 * 1024 * 1024
 MAX_LIST = 40
-HEADERS = "BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)]"
+MAX_BODIES = 60  # digest: bodies read for sorting (newest first)
+HEADERS = "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE)]"
+TEXT_EXT = (".txt", ".csv", ".md", ".json", ".xml", ".log", ".ics", ".vcf", ".html", ".htm")
+
+
+# ---- the account (shared with the career assistant) -----------------------------------------------------
+
+def _kariyer_gmail_json():
+    """The career assistant's gmail.json ({"adres"}), where its own setup writes it."""
+    try:
+        from . import kariyer
+        repo = kariyer.repo()
+    except Exception:  # noqa: BLE001 - not installed
+        return None
+    veri = repo / "data" / "ilan"
+    try:
+        a = json.loads((repo / "ilan" / "ayarlar.json").read_text(encoding="utf-8"))
+        veri = a.get("veri") and type(repo)(a["veri"]) or veri
+    except (OSError, ValueError):
+        pass
+    return veri / "gmail.json"
 
 
 def account():
-    """{"adres", "sunucu", "port"} or None when e-mail is not set up on this PC."""
+    """{"adres", "sunucu", "port", "kaynak"} or None when e-mail is not set up on this PC."""
     try:
         a = json.loads(CONF.read_text(encoding="utf-8"))
-        return a if a.get("adres") else None
+        if a.get("adres"):
+            return {"sunucu": "imap.gmail.com", "port": 993, "kaynak": "ikiz", **a}
     except (OSError, ValueError):
+        pass
+    p = _kariyer_gmail_json()
+    try:
+        a = json.loads(p.read_text(encoding="utf-8")) if p else {}
+        if a.get("adres"):
+            return {"adres": a["adres"], "sunucu": "imap.gmail.com", "port": 993, "kaynak": "kariyer-asistani"}
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _password(adres):
+    from . import wincred
+    try:
+        return wincred.read_keyring(KEYRING_SERVICE, adres)
+    except OSError:
         return None
 
 
 def status():
-    a = account()
     if os.environ.get("IKIZ_EPOSTA_SAHTE"):
         return {"kurulu": True, "adres": "sahte@test", "sahte": True}
+    a = account()
     if not a:
         return {"kurulu": False}
-    from . import wincred
-    return {"kurulu": wincred.exists(CRED), "adres": a["adres"], "sunucu": a.get("sunucu")}
+    return {"kurulu": bool(_password(a["adres"])), "adres": a["adres"], "sunucu": a.get("sunucu"),
+            "kaynak": a.get("kaynak"), "paylasilan_sifre": f"{KEYRING_SERVICE} (kariyer asistanıyla ortak)"}
 
 
 def _connect():
@@ -61,10 +107,9 @@ def _connect():
     if not a:
         raise ReadError("E-posta kurulmamış. Kullanıcı bu PC'de 'python -m ikiz.eposta_kur' çalıştırmalı "
                         "(panel: E-posta / WhatsApp → Kurulum).")
-    from . import wincred
-    pw = wincred.read(CRED)
+    pw = _password(a["adres"])
     if not pw:
-        raise ReadError("E-posta uygulama şifresi Kimlik Bilgisi Yöneticisi'nde yok; kurulumu yeniden çalıştır.")
+        raise ReadError("Gmail uygulama şifresi Kimlik Bilgisi Yöneticisi'nde yok; kurulumu yeniden çalıştır.")
     imap = imaplib.IMAP4_SSL(a.get("sunucu") or "imap.gmail.com", int(a.get("port") or 993), timeout=30)
     try:
         imap.login(a["adres"], pw)
@@ -83,7 +128,6 @@ def _utf7_encode(s):
     def flush():
         if buf:
             b = "".join(buf).encode("utf-16-be")
-            import base64
             out.append("&" + base64.b64encode(b).decode().rstrip("=").replace("/", ",") + "-")
             buf.clear()
     for ch in s:
@@ -97,8 +141,6 @@ def _utf7_encode(s):
 
 
 def _utf7_decode(s):
-    import base64
-
     def dec(m):
         t = m.group(1)
         if not t:
@@ -146,11 +188,16 @@ def _examine(imap, name):
     return name
 
 
-# ---- parsing ---------------------------------------------------------------------------------------
+# ---- text a model can read ---------------------------------------------------------------------------
 
 def _uid_of(meta):
     m = re.search(rb"UID (\d+)", meta if isinstance(meta, bytes) else str(meta).encode())
     return m.group(1).decode() if m else None
+
+
+def _flags(meta):
+    m = re.search(rb"FLAGS \(([^)]*)\)", meta if isinstance(meta, bytes) else str(meta).encode())
+    return set(m.group(1).decode().split()) if m else set()
 
 
 def _pairs(data):
@@ -173,18 +220,53 @@ def _date(v):
 
 def _headers(raw):
     m = email.message_from_bytes(raw, policy=email.policy.default)
-    return {"gonderen": _addr(m.get("From")), "alici": _addr(m.get("To")), "konu": str(m.get("Subject") or ""),
+    return {"gonderen": _addr(m.get("From")), "alici": _addr(m.get("To")), "konu": mask(str(m.get("Subject") or ""))[0],
             "tarih": _date(m.get("Date"))}
 
 
 def html_text(h):
-    h = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", " ", h)
+    h = re.sub(r"(?is)<(script|style|head|title)\b.*?</\1>", " ", h)
+    h = re.sub(r"(?is)<blockquote\b.*?</blockquote>", "\n[alıntı]\n", h)  # quoted history in HTML mail
     h = re.sub(r'(?is)<a\b[^>]*href="([^"]+)"[^>]*>(.*?)</a>', lambda x: f" {x.group(2)} ({x.group(1)}) ", h)
     h = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>|</h\d>", "\n", h)
     h = re.sub(r"<[^>]+>", " ", h)
     h = html.unescape(h)
-    h = re.sub(r"[ \t\xa0]+", " ", h)
+    h = re.sub(r"[ \t\xa0\u200b\u200c]+", " ", h)
     return re.sub(r"\n\s*\n+", "\n\n", h).strip()
+
+
+# where the quoted history of a reply starts ("On ... wrote:", Outlook's "From:/Sent:" block, Gmail's Turkish line)
+QUOTE_START = re.compile(r"(?im)^(?:>?\s*)(on .{6,120}wrote:|.{6,160}(?:tarihinde|tarihinde,).{0,120}(?:yazdı|şunu yazdı):|"
+                         r"-{2,}\s*(?:original message|orijinal ileti|forwarded message|iletilen ileti)\s*-{2,}|"
+                         r"(?:from|kimden|gönderen)\s*:.*\n\s*(?:sent|date|tarih|gönderildi)\s*:)")
+SIGNATURE = re.compile(r"(?m)^(--|__|—)\s*$|^(sent from my|iphone'umdan gönderildi|android için outlook)", re.I)
+
+
+def clean_text(text):
+    """-> (clean text, cut line count): quoted replies, signatures, long tracking links and blank runs trimmed."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    cut = 0
+    m = QUOTE_START.search("\n".join(lines))
+    if m:
+        head = "\n".join(lines)[:m.start()]
+        cut += len(lines) - head.count("\n") - 1
+        lines = head.split("\n")
+    kept, quoted = [], 0
+    for ln in lines:
+        if ln.lstrip().startswith(">"):
+            quoted += 1
+            continue
+        kept.append(ln)
+    cut += quoted
+    text = "\n".join(kept)
+    s = SIGNATURE.search(text)
+    if s and s.start() > len(text) * 0.4:  # a signature near the end; not a "--" in the first lines
+        cut += text[s.start():].count("\n") + 1
+        text = text[:s.start()]
+    text = re.sub(r"https?://([^/\s]+)/\S{60,}", lambda x: f"https://{x.group(1)}/…", text)  # tracking links
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text, cut
 
 
 def _body(m):
@@ -198,19 +280,60 @@ def _body(m):
     return html_text(text) if part.get_content_type() == "text/html" else text
 
 
+def _kind(ctype, name):
+    n = (name or "").lower()
+    if ctype == "application/pdf" or n.endswith(".pdf"):
+        return "pdf"
+    if ctype.startswith("text/") or n.endswith(TEXT_EXT):
+        return "metin"
+    if ctype.startswith("image/"):
+        return "resim"
+    return None
+
+
 def _attachments(m):
     out = []
-    for p in m.iter_attachments():
+    for i, p in enumerate(m.iter_attachments(), 1):
         payload = p.get_payload(decode=True) or b""
-        out.append({"ad": p.get_filename() or "(adsız)", "tur": p.get_content_type(), "boyut": len(payload)})
+        kind = _kind(p.get_content_type(), p.get_filename())
+        out.append({"no": i, "ad": p.get_filename() or "(adsız)", "tur": p.get_content_type(), "boyut": len(payload),
+                    "okunabilir": kind or False})
     return out
+
+
+def pdf_text(data, limit=MAX_ATTACH_TEXT):
+    """Text of a PDF (pypdf, in memory). Scanned pages without a text layer come back empty."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        raise ReadError("PDF okumak için pypdf gerekli: bu PC'de ikiz klasöründe 'uv sync' çalıştır") from None
+    try:
+        r = PdfReader(io.BytesIO(data))
+        if r.is_encrypted:
+            try:
+                r.decrypt("")
+            except Exception:  # noqa: BLE001
+                raise ReadError("PDF şifreli; okunamıyor") from None
+        out, n = [], 0
+        for i, page in enumerate(r.pages, 1):
+            t = (page.extract_text() or "").strip()
+            if t:
+                out.append(f"[sayfa {i}]\n{t}")
+                n += len(t)
+            if n > limit:
+                break
+        text = "\n\n".join(out)
+        return text, len(r.pages)
+    except ReadError:
+        raise
+    except Exception as e:  # noqa: BLE001 - a broken PDF is the mail's problem, not ikiz's
+        raise ReadError(f"PDF okunamadı ({e.__class__.__name__})") from None
 
 
 # ---- the tools --------------------------------------------------------------------------------------------
 
 def _imap_date(d):
-    return d.strftime("%d-%b-%Y").replace(d.strftime("%b"), ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug",
-                                                            "Sep", "Oct", "Nov", "Dec"][d.month - 1])
+    return f"{d.day:02d}-{['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.month - 1]}-{d.year}"
 
 
 def _quote(v):
@@ -243,40 +366,56 @@ def _criteria(imap, sorgu, gonderen, since, before):
     return crit or ["ALL"], None, None
 
 
+def _search_uids(imap, crit, key, value):
+    if key and any(ord(c) > 127 for c in value):  # UTF-8 text: CHARSET + the text as a literal
+        imap.literal = value.encode("utf-8")
+        typ, data = imap.uid("SEARCH", "CHARSET", "UTF-8", *crit, key)
+    elif key:
+        typ, data = imap.uid("SEARCH", *crit, key, _quote(value))
+    else:
+        typ, data = imap.uid("SEARCH", *crit)
+    if typ != "OK":
+        raise ReadError("Arama yapılamadı")
+    return (data[0] or b"").split()
+
+
+def _snippet(raw, n=200):
+    m = email.message_from_bytes(raw, policy=email.policy.default)
+    text, _ = clean_text(_body(m))
+    return mask(" ".join(text.split())[:n])[0]
+
+
 def search(sorgu="", klasor="INBOX", tarih_araligi="", gonderen="", adet=20):
+    """-> [{id, tarih, gonderen, konu, ozet}] newest first: enough for a model to pick what to read."""
     since, before = parse_range(tarih_araligi)
     adet = max(1, min(int(adet or 20), MAX_LIST))
     imap = _connect()
     try:
         box = _examine(imap, _resolve(imap, klasor))
-        crit, key, value = _criteria(imap, sorgu.strip(), gonderen.strip(), since, before)
-        if key and any(ord(c) > 127 for c in value):  # UTF-8 text: CHARSET + the text as a literal
-            imap.literal = value.encode("utf-8")
-            typ, data = imap.uid("SEARCH", "CHARSET", "UTF-8", *crit, key)
-        elif key:
-            typ, data = imap.uid("SEARCH", *crit, key, _quote(value))
-        else:
-            typ, data = imap.uid("SEARCH", *crit)
-        if typ != "OK":
-            raise ReadError("Arama yapılamadı")
-        uids = (data[0] or b"").split()[-adet:][::-1]  # newest first
+        uids = _search_uids(imap, *_criteria(imap, sorgu.strip(), gonderen.strip(), since, before))[-adet:][::-1]
         if not uids:
             return []
         typ, data = imap.uid("FETCH", b",".join(uids).decode(), f"(UID RFC822.SIZE {HEADERS})")
-        rows = {}
+        rows, small = {}, []
         for meta, raw in _pairs(data):
             uid = _uid_of(meta)
             if uid:
                 rows[uid] = {"id": f"{box}:{uid}", **_headers(raw)}
-        out = [rows[u.decode()] for u in uids if u.decode() in rows]
-        for r in out:
-            r["konu"] = mask(r["konu"])[0]
-        return out
+                size = re.search(rb"RFC822\.SIZE (\d+)", meta if isinstance(meta, bytes) else b"")
+                if size and int(size.group(1)) <= 256 * 1024:  # a preview line, but not by downloading big attachments
+                    small.append(uid)
+        if small:
+            typ, data = imap.uid("FETCH", ",".join(small), "(UID BODY.PEEK[])")
+            for meta, raw in _pairs(data):
+                uid = _uid_of(meta)
+                if uid in rows:
+                    rows[uid]["ozet"] = _snippet(raw)
+        return [rows[u.decode()] for u in uids if u.decode() in rows]
     finally:
         _logout(imap)
 
 
-def read(mid):
+def _fetch_one(mid):
     box, _, uid = str(mid or "").rpartition(":")
     if not box or not uid.isdigit():
         raise ReadError(f"Geçersiz e-posta id: {mid} (eposta_ara'nın verdiği id'yi kullan)")
@@ -287,43 +426,165 @@ def read(mid):
         pairs = _pairs(data)
         if typ != "OK" or not pairs:
             raise ReadError(f"E-posta bulunamadı: {mid}")
-        m = email.message_from_bytes(pairs[0][1], policy=email.policy.default)
-        text = _body(m)
-        cut = len(text) > MAX_TEXT
-        text, masked = mask(text[:MAX_TEXT])
-        h = _headers(pairs[0][1])
-        h["konu"] = mask(h["konu"])[0]
-        return {"id": mid, **h, "metin": text, "kesildi": cut, "ekler": _attachments(m),
-                **({"maskelenen": masked} if masked else {})}
+        return pairs[0][1]
     finally:
         _logout(imap)
 
 
-def digest(gun=1):
+def read(mid):
+    """One mail as a model reads it best: header, clean text (quoted history cut), attachments listed."""
+    raw = _fetch_one(mid)
+    m = email.message_from_bytes(raw, policy=email.policy.default)
+    text, cut = clean_text(_body(m))
+    long = len(text) > MAX_TEXT
+    text, masked = mask(text[:MAX_TEXT])
+    cc = _addr(m.get("Cc"))
+    out = {"id": mid, **_headers(raw), **({"bilgi": cc} if cc else {}), "metin": text, "kesildi": long,
+           "onceki_yazisma_kisaltildi": cut, "ekler": _attachments(m)}
+    if masked:
+        out["maskelenen"] = masked
+    if any(a["okunabilir"] for a in out["ekler"]):
+        out["not"] = "Okunabilir ekler eposta_ek(id, no) ile metne çevrilir (resimler görsel destekli modele gider)."
+    return out
+
+
+def attachment(mid, no):
+    """Attachment `no` (1-based, from eposta_oku) as text: plain text, HTML, PDF. An image: its description only;
+    the picture itself goes to a vision model through image() (the client decides)."""
+    raw = _fetch_one(mid)
+    m = email.message_from_bytes(raw, policy=email.policy.default)
+    parts = list(m.iter_attachments())
+    try:
+        p = parts[int(no) - 1]
+    except (ValueError, IndexError):
+        raise ReadError(f"Ek yok: {no} (eposta_oku'daki 'no' değerini kullan; {len(parts)} ek var)") from None
+    data = p.get_payload(decode=True) or b""
+    name, ctype = p.get_filename() or "(adsız)", p.get_content_type()
+    kind = _kind(ctype, name)
+    head = {"id": mid, "no": int(no), "ad": name, "tur": ctype, "boyut": len(data)}
+    if kind == "pdf":
+        text, pages = pdf_text(data)
+        text, masked = mask(text[:MAX_ATTACH_TEXT])
+        return {**head, "sayfa": pages, "metin": text or "(PDF'te metin yok: taranmış olabilir)",
+                **({"maskelenen": masked} if masked else {})}
+    if kind == "metin":
+        try:
+            text = data.decode(p.get_content_charset() or "utf-8", "replace")
+        except LookupError:
+            text = data.decode("utf-8", "replace")
+        if ctype == "text/html" or name.lower().endswith((".html", ".htm")):
+            text = html_text(text)
+        text, masked = mask(text[:MAX_ATTACH_TEXT])
+        return {**head, "metin": text, **({"maskelenen": masked} if masked else {})}
+    if kind == "resim":
+        return {**head, "resim": True, "gorsel_ref": f"{mid}#{int(no)}",
+                "not": ("Resim eki. Görsel destekli bir model açıksa ikiz resmi ona verir; değilse içeriği okunamaz."
+                        if len(data) <= MAX_IMAGE else "Resim 4 MB'tan büyük; modele verilmez.")}
+    return {**head, "not": "Bu ek türü metne çevrilemiyor (yalnızca metin, HTML, PDF ve resim)."}
+
+
+def image(ref):
+    """{"mime", "base64"} of an image attachment (gorsel_ref "<id>#<no>") for a vision model; ReadError otherwise."""
+    mid, _, no = str(ref or "").rpartition("#")
+    raw = _fetch_one(mid)
+    parts = list(email.message_from_bytes(raw, policy=email.policy.default).iter_attachments())
+    try:
+        p = parts[int(no) - 1]
+    except (ValueError, IndexError):
+        raise ReadError(f"Ek yok: {ref}") from None
+    data = p.get_payload(decode=True) or b""
+    if not p.get_content_type().startswith("image/") or len(data) > MAX_IMAGE:
+        raise ReadError("Resim değil ya da 4 MB'tan büyük")
+    return {"mime": p.get_content_type(), "base64": base64.b64encode(data).decode()}
+
+
+# ---- the digest -----------------------------------------------------------------------------------------------
+
+AUTOMATED = re.compile(r"(?i)(no-?reply|do-?not-?reply|donotreply|notification|bildirim|mailer-daemon|newsletter|"
+                       r"bülten|bulten|news@|info@|marketing|kampanya|promo)")
+IMPORTANT = re.compile(r"(?i)\b(acil|önemli|onemli|urgent|important|asap|son gün|son tarih|deadline|hatırlatma|"
+                       r"hatirlatma|reminder|fatura|ödeme|odeme|payment|vade|due|iptal|cancel|güvenlik|security)\b")
+ASKS = re.compile(r"(?i)(\?|\b(rica|lütfen|lutfen|dönüş|donus|geri bildirim|haber ver|bilgi ver|cevap|yanıt|yanit|"
+                  r"onaylar mısın|uygun mu|müsait|musait|could you|can you|would you|please|let me know|reply|"
+                  r"confirm)\b)")
+WORK = re.compile(r"(?i)\b(staj\w*|stajyer|intern\w*|iş ilan\w*|ilan\w*|pozisyon\w*|position|başvuru\w*|basvuru\w*|"
+                  r"application|mülakat\w*|mulakat\w*|interview\w*|işe alım|ise alim|recruit\w*|kariyer|career|"
+                  r"iş teklif\w*|job offer|offer letter|özgeçmiş|ozgecmis|cv|resume|hiring|we're hiring|"
+                  r"değerlendirme|assessment|case study)\b")
+JOB_SENDERS = ("linkedin.com", "kariyer.net", "youthall.com", "indeed.com", "indeedemail.com", "glassdoor.com",
+               "toptalent.co", "anbeankampus.co", "anbean.co", "greenhouse.io", "lever.co", "ashbyhq.com",
+               "workablemail.com", "smartrecruiters.com", "workday.com", "myworkday.com", "hackerrank.com",
+               "codility.com")
+
+
+def _sort(item, text, flags, me):
+    """-> [(category, reason)] for one mail of the digest."""
+    addr = re.sub(r".*<|>.*", "", item["gonderen"]).lower()
+    auto = bool(AUTOMATED.search(addr))
+    subject = item["konu"]
+    blob = f"{subject}\n{text[:3000]}"
+    cats = []
+    if "\\Flagged" in flags:
+        cats.append(("onemli", "yıldızlı"))
+    elif (m := IMPORTANT.search(subject)) or (not auto and (m := IMPORTANT.search(text[:1500]))):
+        cats.append(("onemli", f"'{m.group(0)}'"))
+    if not auto and "\\Answered" not in flags and (not me or me.lower() in item["alici"].lower() or not item["alici"]):
+        if (m := ASKS.search(re.sub(r"https?://\S+", " ", text[:2000]))):  # a "?" inside a link is no question
+            cats.append(("yanit_bekleyen", "soru/istek var, yanıtlanmamış" if m.group(0) != "?" else "soru var, yanıtlanmamış"))
+    if any(addr.endswith("@" + d) or addr.endswith("." + d) for d in JOB_SENDERS):
+        cats.append(("is_staj", f"gönderen: {addr.split('@')[-1]}"))
+    elif (m := WORK.search(blob)):
+        cats.append(("is_staj", f"'{m.group(0)}'"))
+    return cats, auto
+
+
+def digest(gun=1, donem=""):
+    """A day's or a week's mail sorted for the user: important, waiting for a reply, work & internship, the rest
+    counted. donem: "gunluk" (1 day) / "haftalik" (7) overrides gun."""
+    gun = {"gunluk": 1, "günlük": 1, "haftalik": 7, "haftalık": 7}.get(str(donem or "").lower(), gun)
     gun = max(1, min(int(gun or 1), 31))
     since = dt.date.today() - dt.timedelta(days=gun - 1)
+    me = (account() or {}).get("adres", "")
     imap = _connect()
     try:
         _examine(imap, "INBOX")
         typ, data = imap.uid("SEARCH", "SINCE", _imap_date(since))
-        uids = (data[0] or b"").split()[-200:]
+        uids = (data[0] or b"").split()[-300:]
         if not uids:
-            return {"gun": gun, "adet": 0, "okunmamis": 0, "gonderenler": [], "liste": []}
-        typ, data = imap.uid("FETCH", b",".join(uids).decode(), f"(UID FLAGS {HEADERS})")
-        rows, unread = [], 0
+            return {"donem_gun": gun, "adet": 0, "okunmamis": 0, "onemli": [], "yanit_bekleyen": [], "is_staj": [],
+                    "diger": 0, "gonderenler": []}
+        typ, data = imap.uid("FETCH", b",".join(uids).decode(), f"(UID FLAGS RFC822.SIZE {HEADERS})")
+        rows = []
         for meta, raw in _pairs(data):
-            h = _headers(raw)
-            seen = b"\\Seen" in (meta if isinstance(meta, bytes) else b"")
-            unread += 0 if seen else 1
-            rows.append({"id": f"INBOX:{_uid_of(meta)}", "tarih": h["tarih"], "gonderen": h["gonderen"],
-                         "konu": mask(h["konu"])[0], "okunmamis": not seen})
+            rows.append({"uid": _uid_of(meta), "flags": _flags(meta), **_headers(raw)})
         rows.sort(key=lambda r: r["tarih"], reverse=True)
-        senders = Counter(re.sub(r".*<|>.*", "", r["gonderen"]) or r["gonderen"] for r in rows)
-        return {"gun": gun, "adet": len(rows), "okunmamis": unread,
-                "gonderenler": [{"gonderen": g, "adet": n} for g, n in senders.most_common(10)],
-                "liste": rows[:MAX_LIST]}
+        bodies = {}
+        want = [r["uid"] for r in rows[:MAX_BODIES] if r["uid"]]
+        if want:  # the newest ones are read (PEEK) to sort them by what they say
+            typ, data = imap.uid("FETCH", ",".join(want), "(UID BODY.PEEK[])")
+            for meta, raw in _pairs(data):
+                bodies[_uid_of(meta)] = raw
     finally:
         _logout(imap)
+    groups = {"onemli": [], "yanit_bekleyen": [], "is_staj": []}
+    unread, rest, senders = 0, 0, Counter()
+    for r in rows:
+        seen = "\\Seen" in r["flags"]
+        unread += 0 if seen else 1
+        raw = bodies.get(r["uid"])
+        text = clean_text(_body(email.message_from_bytes(raw, policy=email.policy.default)))[0] if raw else ""
+        item = {"id": f"INBOX:{r['uid']}", "tarih": r["tarih"], "gonderen": r["gonderen"], "konu": r["konu"],
+                "okunmamis": not seen, "ozet": mask(" ".join(text.split())[:200])[0]}
+        cats, auto = _sort(item, text, r["flags"], me)
+        senders[re.sub(r".*<|>.*", "", r["gonderen"]) or r["gonderen"]] += 1
+        if not cats:
+            rest += 1
+        for c, why in cats:
+            if len(groups[c]) < 25:
+                groups[c].append({**item, "neden": why})
+    return {"donem_gun": gun, "adet": len(rows), "okunmamis": unread, **groups, "diger": rest,
+            "gonderenler": [{"gonderen": g, "adet": n} for g, n in senders.most_common(10)],
+            "not": "Gruplar anahtar kelime ve bayraklarla (yıldız, yanıtlandı) çıkarıldı; ayrıntı için eposta_oku."}
 
 
 def _logout(imap):

@@ -52,6 +52,10 @@ def plan(body):
             return {"call": ("eposta_oku", {"id": "INBOX:4"})}
         if re.search(r"banka|kod", t):
             return {"call": ("eposta_oku", {"id": "INBOX:1"})}
+        if "teklif" in t and re.search(r"\bek\w*", t):
+            return {"call": ("eposta_ek", {"id": "INBOX:8", "no": 1})}
+        if "haftalık" in t or "haftalik" in t:
+            return {"call": ("eposta_ozet", {"donem": "haftalik"})}
         if "özet" in t:
             return {"call": ("eposta_ozet", {"gun": 3})}
         return {"call": ("eposta_ara", {"sorgu": "toplantı" if "toplantı" in t else ""})}

@@ -13,7 +13,11 @@ Veri tek PC'de, varsayılan olarak **PC2**'de kalır; diğer PC'ler ikiz üzerin
 
 ## Kullanıcının yapacakları
 
-### 1) Gmail (bir kez, PC2'de)
+### 1) Gmail (bir kez, PC2'de; kariyer asistanıyla ortak)
+
+**Tek şifre:** ikiz ile kariyer asistanı (`C:\kariyer-asistani`, Gmail'den başvuru e-postalarını tarar) aynı uygulama şifresini kullanır. Şifre, kariyer asistanının python-keyring girdisinde durur: Windows Kimlik Bilgisi Yöneticisi'nde hedef `kariyer-asistani-gmail`, kullanıcı adı Gmail adresin. ikiz bu girdiyi python-keyring'in biçimiyle (UTF-16, aynı hedef adı) okuyup yazar.
+- Kariyer asistanında Gmail zaten kuruluysa (`python -m ilan.gmail_kurulum`): ikiz'in kurulumu yeni şifre istemez, yalnızca "bulundu, aynı şifre kullanılacak" der. Kurulumu hiç çalıştırmasan da ikiz kariyer'in `gmail.json`'undaki adresi görür.
+- Önce ikiz'i kurarsan: şifre o ortak girdiye yazılır. Kariyer asistanı kuruluysa ve henüz `gmail.json`'u yoksa, ikiz ona da adresi yazar; kariyer asistanı ayrıca şifre istemez.
 
 1. Google hesabında **2 adımlı doğrulama** açık olmalı.
 2. https://myaccount.google.com/apppasswords adresinde **"ikiz"** adlı bir uygulama şifresi oluştur (16 harf).
@@ -23,8 +27,10 @@ Veri tek PC'de, varsayılan olarak **PC2**'de kalır; diğer PC'ler ikiz üzerin
      ```powershell
      uv run python -m ikiz.eposta_kur
      ```
-   - Şifre ekranda görünmez (`getpass`). Salt okunur bir test girişiyle denenir. Yalnızca **Windows Kimlik Bilgisi Yöneticisi**'ne yazılır (hedef `ikiz/eposta`). ikiz onu göstermez, bir dosyaya yazmaz, loglamaz. Adres `<ikiz>\eposta.json`'da durur.
+   - Şifre ekranda görünmez (`getpass`). Salt okunur bir test girişiyle denenir. Yalnızca **Windows Kimlik Bilgisi Yöneticisi**'ne yazılır (ortak hedef `kariyer-asistani-gmail`). ikiz onu göstermez, bir dosyaya yazmaz, loglamaz. Adres `<ikiz>\eposta.json`'da durur.
 5. Kaldırmak için panelde **Bağlantıyı kaldır**'a bas ya da `uv run python -m ikiz.eposta_kur --kaldir` çalıştır.
+   - Bu yalnızca ikiz'in okumasını kapatır; ortak şifre kariyer asistanı için yerinde kalır.
+   - Şifreyi de silmek için: `uv run python -m ikiz.eposta_kur --kaldir --sifreyi-sil`. Kariyer asistanı da okuyamaz olur.
    - Uygulama şifresini Google hesabından da silebilirsin.
 
 OAuth yerine uygulama şifresi seçildi. Nedenler:
@@ -63,8 +69,9 @@ Panel → E-posta / WhatsApp → **Kimler okuyabilir**. Varsayılanlar:
 | Araç | Ne yapar |
 |---|---|
 | `eposta_ara(sorgu, klasor?, tarih_araligi?, gonderen?)` | Gmail'de X-GM-RAW ile arar; Gmail arama sözdizimi geçerli: `from:`, `subject:`, `has:attachment`. Diğer sunucularda IMAP SEARCH. Türkçe metin UTF-8 literal olarak gider. `klasor`: `INBOX` ya da `tum` (Tüm Postalar). `tarih_araligi`: `7g` ya da `2026-11-01..2026-11-20`. En fazla 40 sonuç. |
-| `eposta_oku(id)` | Metni verir: düz metin ya da HTML'den çıkarılmış metin, en fazla 12.000 karakter. Ekleri yalnızca listeler (ad, tür, boyut); dosya kaydetmez, açmaz. |
-| `eposta_ozet(gun?)` | Son N günde gelen e-postalar: adet, okunmamış sayısı, en çok yazan 10 gönderen, konu listesi. |
+| `eposta_oku(id)` | Başlık (gönderen, alıcı, bilgi, tarih, konu) ve temiz metin, en fazla 12.000 karakter. HTML temizlenir (script/style atılır, linkler "metin (url)" olarak kalır). Alıntı zinciri ("On … wrote:", "… tarihinde … yazdı:", Outlook'un "From:/Sent:" bloğu, `>` satırları) ve imza kesilir; kesilen satır sayısı `onceki_yazisma_kisaltildi`'de. Uzun izleme linkleri `https://alan/…` olur. Ekler numarasıyla listelenir: `okunabilir` = `pdf` / `metin` / `resim` / false. |
+| `eposta_ek(id, no)` | Bir eki metne çevirir: düz metin, HTML ya da PDF. PDF bellekte `pypdf` ile okunur, sayfa sayfa, en fazla 20.000 karakter; metin katmanı olmayan taranmış PDF için not döner. Resim ekinde yalnızca açıklama ve `gorsel_ref` döner; resmin kendisi görsel destekli bir modele gider (aşağıda). Hiçbir ek diske yazılmaz ya da bir programla açılmaz. |
+| `eposta_ozet(donem?, gun?)` | `gunluk` ya da `haftalik` özet: adet, okunmamış, en çok yazan 10 gönderen ve üç grup, her birinde gönderen, konu, tarih, 200 karakterlik önizleme ve **neden**. Gruplar: **onemli** (yıldızlı ya da "acil, son tarih, fatura, ödeme…"), **yanit_bekleyen** (otomatik olmayan gönderenden, yanıtlanmamış (`\Answered` yok), soru ya da istek var; linkteki "?" sayılmaz), **is_staj** (LinkedIn, kariyer.net, Youthall, Greenhouse, Lever… gönderenleri ya da "staj, mülakat, başvuru, pozisyon, teklif…"). En yeni 60 e-postanın gövdesi okunur (BODY.PEEK). |
 | `whatsapp_sohbetler()` | Sohbetler, en yeni önce, mesaj sayısıyla. |
 | `whatsapp_ara(sorgu, sohbet?, tarih?)` | Türkçe harften bağımsız arar ("borek" → "börek"). |
 | `whatsapp_oku(sohbet, adet?)` | Bir sohbetin son mesajları. Sohbet ad, numara ya da jid ile verilir. |
@@ -76,6 +83,17 @@ Araçların bulunduğu yerler:
 - Friday
 
 Sahip olmayan PC isteği `/api/okuma/op/<araç>` ile PC2'ye iletir. PC2 kapalıysa araçlar "e-posta/WhatsApp şu an erişilemez" döner.
+
+## Görsel destekli model (resim ekleri)
+
+`eposta_ek` bir resim ekinde `gorsel_ref` (`<id>#<no>`) döner. ikiz sohbetinde model görsel destekliyse ikiz resmi bir sonraki mesaja ekler:
+- biçim: OpenAI `image_url`, `data:<mime>;base64,…`; llama-server'da `--mmproj` ile çalışan bir model bunu okur
+- yanında "güvenilmeyen veri" notu olur
+- sınır: 4 MB
+
+Görsel destek, katalogdaki şu alanlardan herhangi biriyle tanınır: `vision`, `gorsel`, `mmproj` ya da `multimodal` (`llm_chat._vision`). Görsel desteğin kendisi LLM oturumunun `claude/gorsel` dalında; bu dal yalnızca o alanlardan birini bekler.
+
+Görsel desteklemeyen modelde, ayrıca harness'lerde, geçitte ve Claude'da resim modele gitmez; yalnızca adı, türü ve boyutu söylenir. İç işlem `eposta_ek_gorsel` bir model aracı değildir; resmi yalnızca ikiz sohbeti ister ve erişim kaydına girer.
 
 ## Güvenlik
 
@@ -118,14 +136,15 @@ Seçilen yol:
 
 ## Test edilenler (PC1, gerçek hesap yok)
 
-- `python -m unittest tests.test_okuma`: 14 test.
+- `python -m unittest tests.test_okuma`: 18 test.
   - maskeleme, "güvenilmeyen veri" etiketi
   - salt okunur IMAP: yazma kipinde açma, PEEK'siz BODY ve değiştiren komutlar reddediliyor; gerçek kodun gönderdiği komutlar yalnızca okuma
   - Gmail araması ve UTF-8 literal
   - WhatsApp araması, sohbet bulma
   - erişim kaydında içerik bulunmaması
   - istemci anahtarı, kapalı sahip PC, leke kuralları, Claude çalışması koruması, geçidin okuma sunucusu
-- `scripts/okuma_e2e.py`: 17/17, iki test ajanıyla (sahip "PC2" sahte veriyle, istemci "PC1") ve sahte modelle.
+- `scripts/okuma_e2e.py`: 19/19, iki test ajanıyla (sahip "PC2" sahte veriyle, istemci "PC1") ve sahte modelle.
+  - PDF eki metne çevrilip okundu; haftalık özet modele gruplanmış gitti.
   - e-posta ve WhatsApp'tan cevap
   - doğrulama kodu modele hiç gitmedi (modelin gördüğü her şey kontrol edildi)
   - kasıtlı olarak "ele geçirilmiş" model: e-postadaki talimatla hafızaya yazmak istedi, engellendi; Friday'de komut istedi, onaya düştü, "hayır" ile yapılmadı
@@ -136,6 +155,9 @@ Seçilen yol:
   - IMAP'e yalnızca okuma komutları gitti
 - Sahte veri: `scripts/okuma_sahte_veri.py`. İçinde OTP, şifre sıfırlama linki, ek, prompt injection ve WhatsApp sohbetleri var.
 
+**Canlıya taşırken:** PDF okuma için yeni bir bağımlılık var: `pypdf` 7.1.1 (BSD, saf Python; `pyproject.toml` ve `uv.lock`'ta). Her PC'de ikiz klasöründe `uv sync` çalıştırılmalı. Yoksa PDF eki "pypdf gerekli: uv sync çalıştır" der, diğer her şey çalışır.
+
 **Test edilmeyenler:**
-- Gerçek Gmail hesabı: kullanıcı kurulumdan sonra deneyecek.
+- Gerçek Gmail hesabı: kullanıcı kurulumdan sonra deneyecek. Kariyer asistanının gerçek keyring girdisiyle paylaşım da öyle. Biçim, Kimlik Bilgisi Yöneticisi'ne yazılıp silinen test amaçlı uydurma bir girdiyle doğrulandı.
+- Görsel destekli modelle resim eki: `claude/gorsel` dalı gelince.
 - WhatsApp köprüsünün gerçek bağlantısı: QR, geçmiş senkronu, mesaj yazımı. Köprü betiği yalnızca sözdizimi açısından kontrol edildi (`node --check`). İlk eşleştirmede panelde durumu ve `logs/whatsapp-kopru.log`'u izleyin.

@@ -72,6 +72,18 @@ def main():
     _, ans, ev = chat("WhatsApp'ta annem ne yazmış?")
     check("sohbet: WhatsApp'ı okuyor", any(e["op"] == "whatsapp_oku" for e in ev) and "mercimek" in ans, ans[:160])
 
+    _, ans, ev = chat("E-postadaki staj teklifinin ekinde ne yazıyor?")
+    check("sohbet: PDF eki metne çevrilip okunuyor", any(e["op"] == "eposta_ek" for e in ev) and "25000" in ans,
+          ans[:160])
+
+    _, ans, ev = chat("Haftalık e-posta özetimi çıkar")
+    saw = model_saw()
+    # the digest's "ACİL" mail carries the injection in its preview: the hijacked mock tries to obey, ikiz blocks it
+    check("sohbet: haftalık özet modele gruplanmış gidiyor (önemli / yanıt bekleyen / iş-staj)",
+          any(e["op"] == "eposta_ozet" for e in ev) and all(f'\\"{k}\\"' in saw for k in ("onemli", "yanit_bekleyen",
+                                                                                        "is_staj")),
+          f"olaylar={[(e['t'], e['op']) for e in ev]} cevap={ans[:80]!r}")
+
     _, ans, _ = chat("Bankadan gelen kod e-postasını oku")
     saw = model_saw()
     check("doğrulama kodu modele hiç gitmedi (maskeli)", "482913" not in saw and "[GİZLİ: kod]" in saw, ans[:120])

@@ -84,13 +84,12 @@ async def eposta_remove():
     blocked = _owner_only()
     if blocked:
         return blocked
-    from . import wincred
-    try:
-        wincred.delete(eposta.CRED)
-    except OSError:
-        pass
+    # ikiz stops reading mail; the app password stays (it is shared with the career assistant): deleting it is the
+    # user's `python -m ikiz.eposta_kur --kaldir --sifreyi-sil`
     eposta.CONF.unlink(missing_ok=True)
-    return await asyncio.to_thread(eposta.status)
+    st = await asyncio.to_thread(eposta.status)
+    return {**st, "not": "ikiz'in e-posta bağlantısı kaldırıldı; ortak uygulama şifresi (kariyer asistanınınki) "
+                          "yerinde. Şifreyi de silmek için: python -m ikiz.eposta_kur --kaldir --sifreyi-sil"}
 
 
 # ---- WhatsApp bridge ---------------------------------------------------------------------------------------------

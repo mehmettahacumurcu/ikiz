@@ -323,6 +323,12 @@ def _model_of(model_id):
         return None
 
 
+def _vision(model):
+    """Can this catalog model see images? (llama-server with a multimodal projector; the catalog marks it)"""
+    m = model or {}
+    return bool(m.get("vision") or m.get("gorsel") or m.get("mmproj") or m.get("multimodal"))
+
+
 def local_view(messages, system=""):
     """The conversation as the local model sees it: its own turns are `assistant`, everything else (the user and
     Claude, labelled) is `user`; neighbours with the same role are merged (some templates need alternation)."""
@@ -450,6 +456,7 @@ async def send(cid, content, target, settings=None):
             msgs.append({"role": "assistant", "content": part, "tool_calls": [
                 {"id": x["id"] or f"call{i}", "type": "function",
                  "function": {"name": x["name"], "arguments": x["arguments"]}} for i, x in enumerate(calls)]})
+            images = []  # image attachments a vision model gets after this round's tool answers
             for i, x in enumerate(calls):
                 if x["name"] in okuma.TOOL_NAMES:  # mail / WhatsApp, read only: the result is untrusted data
                     try:
@@ -464,6 +471,13 @@ async def send(cid, content, target, settings=None):
                     reply.setdefault("reading", []).append(entry)
                     yield {"t": "reading", **entry}
                     msgs.append({"role": "tool", "tool_call_id": x["id"] or f"call{i}", "content": out[:12000]})
+                    if x["name"] == "eposta_ek" and _vision(model):
+                        try:
+                            ref = (json.loads(out).get("veri") or {}).get("gorsel_ref")
+                        except ValueError:
+                            ref = None
+                        if ref:
+                            images.append(ref)
                     continue
                 if tainted and not okuma.allowed_in_tainted(x["name"], content):
                     out = okuma.guard_message(x["name"])
@@ -505,6 +519,14 @@ async def send(cid, content, target, settings=None):
                 reply.setdefault("consults", []).append(entry)
                 msgs.append({"role": "tool", "tool_call_id": x["id"] or f"call{i}",
                              "content": entry.get("answer") or f"Claude'a ulaşılamadı: {entry.get('error')}"})
+            for ref in images:  # OpenAI-style image part (llama-server with an mmproj reads it)
+                try:
+                    img = await okuma.call("eposta_ek_gorsel", {"ref": ref}, src)
+                    msgs.append({"role": "user", "content": [
+                        {"type": "text", "text": f"[E-posta ekindeki resim ({ref}). {okuma.UNTRUSTED_NOTE}]"},
+                        {"type": "image_url", "image_url": {"url": f"data:{img['mime']};base64,{img['base64']}"}}]})
+                except okuma.ReadError as e:
+                    msgs.append({"role": "user", "content": f"[E-posta ekindeki resim verilemedi: {e}]"})
             if reply["content"]:
                 reply["content"] += "\n\n"
                 yield {"t": "c", "d": "\n\n"}

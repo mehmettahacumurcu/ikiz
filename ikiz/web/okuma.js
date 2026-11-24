@@ -65,6 +65,7 @@ function okMail() {
   if (!e) { box.innerHTML = `<h2 style="margin-top:0">E-posta</h2><div class="empty">${esc(OK.err || "Yükleniyor…")}</div>`; return; }
   box.innerHTML = `<h2 style="margin-top:0">E-posta (Gmail)</h2>
     <div class="kv"><span>Durum</span><span>${e.kurulu ? `<b class="ok">bağlı</b> · ${esc(e.adres)}${e.sahte ? " (sahte test verisi)" : ""}` : "kurulmamış"}</span>
+      <span>Şifre</span><span>Kariyer asistanıyla ortak tek uygulama şifresi (Kimlik Bilgisi Yöneticisi: kariyer-asistani-gmail)${e.kaynak === "kariyer-asistani" ? " · kariyer asistanının kurulumundan" : ""}</span>
       <span>Erişim</span><span>IMAP, salt okunur (EXAMINE + BODY.PEEK): okunmamış e-postalar okunmamış kalır</span></div>
     <ol class="small muted" style="margin:10px 0 6px 18px;padding:0">
       <li>Google hesabında 2 adımlı doğrulama açık olsun.</li>
@@ -75,7 +76,7 @@ function okMail() {
       ${e.kurulu && !e.sahte ? `<button class="sm danger" id="ok-mail-del">Bağlantıyı kaldır</button>` : ""}</div>`;
   $("#ok-mail-kur").onclick = () => okDo("/api/okuma/eposta/kur", {}, "Kurulum penceresi açıldı");
   if ($("#ok-mail-del")) $("#ok-mail-del").onclick = async () => {
-    if (!confirm("E-posta bağlantısı kaldırılsın mı? (Uygulama şifresi Kimlik Bilgisi Yöneticisi'nden silinir.)")) return;
+    if (!confirm("ikiz e-postayı okumayı bıraksın mı? (Ortak uygulama şifresi kariyer asistanı için yerinde kalır.)")) return;
     await okDo("/api/okuma/eposta/kaldir", {}, "E-posta bağlantısı kaldırıldı"); okLoad();
   };
 }

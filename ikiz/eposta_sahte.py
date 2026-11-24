@@ -37,6 +37,11 @@ class FakeIMAP:
             self.seen = set(str(x) for x in json.loads((self.dir / "okunan.json").read_text(encoding="utf-8")))
         except (OSError, ValueError):
             self.seen = set()
+        try:  # {"<uid>": ["\\Flagged", "\\Answered"]}
+            self.flags = {str(k): set(v) for k, v in json.loads((self.dir / "bayraklar.json").read_text(
+                encoding="utf-8")).items()}
+        except (OSError, ValueError):
+            self.flags = {}
 
     def _log(self, *cmd):
         with open(self.dir / "komutlar.jsonl", "a", encoding="utf-8") as f:
@@ -133,7 +138,8 @@ class FakeIMAP:
             raw = msgs.get(uid)
             if raw is None:
                 continue
-            flags = "(\\Seen)" if uid in self.seen else "()"
+            fl = set(self.flags.get(uid, set())) | ({"\\Seen"} if uid in self.seen else set())
+            flags = "(" + " ".join(sorted(fl)) + ")"
             if "BODY.PEEK[]" in items:
                 part, label = raw, "BODY[]"
             else:

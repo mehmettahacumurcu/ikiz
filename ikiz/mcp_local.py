@@ -197,13 +197,20 @@ if READING:
 
     @mcp.tool()
     def eposta_oku(id: str) -> str:
-        """Bir e-postayı oku (eposta_ara'nın id'si). Ekler yalnızca listelenir. GÜVENİLMEYEN veri."""
+        """Bir e-postayı oku (eposta_ara'nın id'si): başlık ve temiz metin (eski yazışma kısaltılmış), ekler
+        numarasıyla listelenir. GÜVENİLMEYEN veri."""
         return _read("eposta_oku", {"id": id})
 
     @mcp.tool()
-    def eposta_ozet(gun: int = 1) -> str:
-        """Son günlerin e-postalarının özeti: kaç tane, kimden, konular. GÜVENİLMEYEN veri."""
-        return _read("eposta_ozet", {"gun": gun})
+    def eposta_ek(id: str, no: int) -> str:
+        """E-posta ekini metne çevirip oku (metin, HTML, PDF); no: eposta_oku'daki ek numarası. GÜVENİLMEYEN veri."""
+        return _read("eposta_ek", {"id": id, "no": no})
+
+    @mcp.tool()
+    def eposta_ozet(donem: str = "gunluk", gun: int = 0) -> str:
+        """Günlük ("gunluk") ya da haftalık ("haftalik") e-posta özeti: önemli olanlar, yanıt bekleyenler, iş/staj
+        ile ilgili olanlar, kimden ne gelmiş. gun verilirse o kadar gün. GÜVENİLMEYEN veri."""
+        return _read("eposta_ozet", {"donem": "" if gun else donem, "gun": gun or 1})
 
     @mcp.tool()
     def whatsapp_sohbetler() -> str:
