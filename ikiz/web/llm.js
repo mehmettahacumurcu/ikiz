@@ -938,7 +938,7 @@ function llmMsgHtml(m, last) {
   const st = m.stats || {};
   const meta = [m.model_name && esc(m.model_name), m.pc && esc(m.pc), st.tps && `${st.tps} t/s`, st.tokens && `${st.tokens} token`,
     st.seconds && `${st.seconds} sn`, m.thinking && `düşünme: ${esc(m.thinking)}`, st.reasoning_cut && "düşünme bütçede kesildi",
-    m.round && `tur ${m.round}`, m.stopped && "durduruldu", st.finish === "length" && "uzunluk sınırında kesildi"].filter(Boolean).join(" · ");
+    m.round && `tur ${m.round}`, m.stopped && "durduruldu", st.finish === "length" && "uzunluk sınırında kesildi", llmKvNote(st)].filter(Boolean).join(" · ");
   return `<div class="llm-msg" data-id="${esc(m.id)}">
     ${m.round ? `<div class="llm-who local">${esc(m.model_name || "Yerel model")}</div>` : ""}
     ${m.reasoning ? `<details class="llm-think"><summary>Düşünme <span class="faint">(${m.reasoning.length.toLocaleString("tr")} karakter)</span></summary><div class="llm-think-t">${esc(m.reasoning)}</div></details>` : ""}
@@ -1025,11 +1025,18 @@ function llmLive(author, who) {
     else if (ev.t === "claude" && live.lastConsult) { live.lastConsult.outerHTML = llmConsultHtml(ev); live.lastConsult = null; }
     else if (ev.t === "done") {
       const s = ev.stats || {};
-      live.meta = s.tps ? `${s.tps} t/s · ${s.tokens} token · ${s.seconds} sn` : s.seconds ? `${s.model || ""} · ${s.seconds} sn${llmCost(s.cost_usd)}` : "";
+      live.meta = s.tps ? [`${s.tps} t/s · ${s.tokens} token · ${s.seconds} sn`, llmKvNote(s)].filter(Boolean).join(" · ") : s.seconds ? `${s.model || ""} · ${s.seconds} sn${llmCost(s.cost_usd)}` : "";
     }
     live.paint();
   };
   return live;
+}
+
+// what the model PC's saved KV cache did for this answer (kv_cache): only the notable cases are shown
+function llmKvNote(st) {
+  if (st.kv === "restored") return `önbellekten ${st.kv_tokens ? ktok(st.kv_tokens) + " token " : ""}yüklendi${st.kv_ms != null ? ` (${(st.kv_ms / 1000).toFixed(1)} sn)` : ""}`;
+  if (st.kv === "mismatch") return "önbellek uyumsuz, baştan okundu";
+  return "";
 }
 
 function llmBusy(on) {
@@ -1276,12 +1283,13 @@ function llmMountRequests() {
       <label class="small"><input type="checkbox" id="rq-log"> istekleri kaydet</label>
       <span class="small faint" id="rq-info"></span><span class="spacer"></span>
       <button class="sm" id="rq-ref">Yenile</button><button class="ghost sm" id="rq-clear">Kayıtları sil</button></div>
+    <div class="row card llm-kv" id="rq-kv"><span class="small faint">Sohbet önbelleği yükleniyor…</span></div>
     <div class="llm-req">
       <div class="card llm-req-list" id="rq-list"><div class="empty">Yükleniyor…</div></div>
       <div class="card llm-req-detail" id="rq-detail"><div class="empty">Soldan bir istek seç.</div></div>
     </div>`;
-  $("#rq-pc").onchange = (e) => { L.reqPc = e.target.value; L.reqSel = null; llmLoadRequests(true); $("#rq-detail").innerHTML = `<div class="empty">Soldan bir istek seç.</div>`; };
-  $("#rq-ref").onclick = () => llmLoadRequests(true);
+  $("#rq-pc").onchange = (e) => { L.reqPc = e.target.value; L.reqSel = null; llmLoadRequests(true); llmLoadKv(); $("#rq-detail").innerHTML = `<div class="empty">Soldan bir istek seç.</div>`; };
+  $("#rq-ref").onclick = () => { llmLoadRequests(true); llmLoadKv(); };
   $("#rq-log").onchange = async (e) => {
     try { await post(mach(L.reqPc), "/api/llm/requests/log", { on: e.target.checked }); LV.next[L.reqPc] = 0; }
     catch (err) { e.target.checked = !e.target.checked; toast("İstek kaydı", err.message, "error"); }
@@ -1294,6 +1302,35 @@ function llmMountRequests() {
     llmLoadRequests(true);
   };
   llmLoadRequests(true);
+  llmLoadKv();
+}
+
+/* the PC's saved KV caches of conversations (kv_cache): a conversation is not read from the start again */
+async function llmLoadKv() {
+  const box = $("#rq-kv");
+  if (!box) return;
+  const pc = L.reqPc;
+  let k;
+  try { k = await api(mach(pc), "/api/llm/kv", { timeout: 8000 }); }
+  catch (e) { box.innerHTML = `<span class="small faint">Sohbet önbelleği: ${esc(e.status === 404 ? `${pc}'deki ikiz bu özelliği bilmiyor (güncelle)` : e.message)}</span>`; return; }
+  const gb = (b) => (b / 1073741824).toFixed(b >= 10737418240 ? 0 : 1);
+  const use = !k.on ? "kapalı" : k.active ? "çalışan model kullanıyor" : k.running ? "çalışan model kullanmıyor (modeli yeniden başlatınca açılır)" : "model başlayınca kullanılır";
+  box.innerHTML = `<span class="small"><b>Sohbet önbelleği (KV)</b> · ${gb(k.bytes)} GB · ${k.count} sohbet${k.running && k.count ? ` (${k.matching} tanesi bu modele uygun)` : ""} · ${esc(use)}</span>
+    <span class="small faint" title="Sınır aşılınca ya da diskte ${k.min_free_gb} GB'dan az yer kalınca en eski kullanılanlar silinir. Klasör: ${esc(k.dir)}">sınır
+      <input type="number" id="kv-cap" min="1" max="2000" step="1" value="${Math.round(k.cap_gb)}" style="width:4.5em"> GB${k.free_bytes != null ? ` · diskte ${gb(k.free_bytes)} GB boş` : ""}</span>
+    <label class="small"><input type="checkbox" id="kv-on" ${k.on ? "checked" : ""}> açık</label>
+    <span class="spacer"></span><button class="ghost sm" id="kv-clear" ${k.count ? "" : "disabled"}>Önbelleği temizle</button>`;
+  const set = async (body) => {
+    try { await post(mach(pc), "/api/llm/kv/settings", body); } catch (e) { toast("Sohbet önbelleği", e.message, "error"); }
+    llmLoadKv();
+  };
+  $("#kv-cap").onchange = (e) => set({ cap_gb: Number(e.target.value) });
+  $("#kv-on").onchange = (e) => set({ on: e.target.checked });
+  $("#kv-clear").onclick = async () => {
+    if (!confirm(`${pc} PC'sindeki sohbet önbelleği silinsin mi? (${gb(k.bytes)} GB; sohbetler silinmez, yalnızca bir sonraki cevapta baştan okunurlar)`)) return;
+    try { await post(mach(pc), "/api/llm/kv/clear", {}); } catch (e) { toast("Sohbet önbelleği", e.message, "error"); }
+    llmLoadKv();
+  };
 }
 
 async function llmLoadRequests(force) {

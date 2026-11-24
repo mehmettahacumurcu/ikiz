@@ -222,10 +222,32 @@ async def requests_clear():
     return await asyncio.to_thread(llm_proxy.requests_clear)
 
 
+@router.get("/kv")
+async def kv_status():
+    """Saved KV caches of conversations on this PC (kv_cache): size, limit, whether the running model uses them."""
+    from . import kv_cache
+    return await asyncio.to_thread(kv_cache.status)
+
+
+@router.post("/kv/clear")
+async def kv_clear():
+    from . import kv_cache
+    r = await asyncio.to_thread(kv_cache.clear)
+    bus.emit("llm", "Sohbet önbelleği temizlendi", f"{CFG['name']}")
+    return r
+
+
+@router.post("/kv/settings")
+async def kv_settings(body: dict):
+    """body: on (bool, from the next model start), cap_gb."""
+    from . import kv_cache
+    return await asyncio.to_thread(kv_cache.update_settings, body)
+
+
 @router.post("/stop")
 async def stop():
     peers = (llm.procs.get("server") or {}).get("rpc") or []
-    llm.stop("server")
+    await asyncio.to_thread(llm.stop, "server")  # in a thread: it first writes a pending KV cache to disk
     errors = []
     for name in peers:
         try:

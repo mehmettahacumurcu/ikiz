@@ -27,7 +27,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import llm
+from . import kv_cache, llm
 from .config import CFG, LOG_DIR
 
 router = APIRouter()
@@ -125,6 +125,18 @@ async def health(client: str):
         return JSONResponse({"error": "model sunucusu çalışmıyor"}, 503, headers={"x-ikiz-proxy": "1"})
 
 
+@router.post("/llm/{client}/kv/forget")
+async def kv_forget(client: str, request: Request):
+    """A chat on another PC was deleted: drop its KV cache here (key = kv_cache.conv_key of its x-ikiz-conv)."""
+    if not _authorized(request):
+        return JSONResponse({"error": "Yetkisiz"}, 401)
+    try:
+        body = await request.json()
+        return kv_cache.forget(kv_cache.conv_key({}, body.get("conv")))
+    except (ValueError, AttributeError) as e:
+        return JSONResponse({"error": str(e)}, 400)
+
+
 @router.api_route("/llm/{client}/v1/{path:path}", methods=["GET", "POST"])
 async def proxy(client: str, path: str, request: Request):
     if not CLIENT_RE.match(client):
@@ -146,12 +158,19 @@ async def proxy(client: str, path: str, request: Request):
             req = None
     rid = secrets.token_hex(5)
     meta = {"id": rid, "client": client, "path": path, "t": time.time()}
+    ticket = None
+    if isinstance(req, dict):  # the conversation's saved KV cache goes into the slot first (kv_cache)
+        ticket = await kv_cache.before(req, request.headers.get("x-ikiz-conv"), client)
     try:
         up = await _http().send(_http().build_request(request.method, url, headers=headers, content=body), stream=True)
     except httpx.HTTPError as e:
+        if ticket:
+            kv_cache.after(ticket, None, 502)
         return JSONResponse({"error": {"message": f"Model sunucusuna ulaşılamadı: {e}", "type": "server_error"}}, 502)
     passthru = {k: v for k, v in up.headers.items() if k.lower() in ("content-type", "cache-control")}
-    if req is None:  # models list, control calls...: pass through untouched
+    if ticket:
+        passthru.update(ticket.header())
+    if not isinstance(req, dict):  # models list, control calls...: pass through untouched
         async def plain():
             try:
                 async for chunk in up.aiter_raw():
@@ -175,7 +194,10 @@ async def proxy(client: str, path: str, request: Request):
             try:
                 _finish(meta, req, acc, up.status_code)
             finally:
-                await up.aclose()
+                try:
+                    kv_cache.after(ticket, acc, up.status_code)
+                finally:
+                    await up.aclose()
 
     return StreamingResponse(relay(), up.status_code, headers=passthru)
 

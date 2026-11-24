@@ -384,7 +384,7 @@
         "default": "high"},
       "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
-      "notes": "Thinking Machines Lab, Apache 2.0. Kendi llama.cpp sürümüyle çalışır (llama-inkling, b12617). En az düşünme (none) bile düşünmeyi tamamen kapatmaz.",
+      "notes": "Thinking Machines Lab, Apache 2.0. Kendi llama.cpp sürümüyle çalışır (llama-inkling, b12617). En az düşünme (none) bile düşünmeyi tamamen kapatmaz. PC2'de çalışmaz (Q6_K uzmanları ~23 GB: PC2'de açıldığında 22.8 GB RAM kullandı, 0.6 GB boş kaldı); PC2 için IQ4_NL ya da Q5 sürümünü seç.",
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
          "speed": "ölçüldü: üretim ~35 t/s (128k dolu: 27 t/s), prompt 130-180 t/s; 126k iğne testi geçti",
@@ -392,13 +392,7 @@
          "tiers": [{"max": 65536, "args": {"fit": "off", "load-mode": "none", "n-gpu-layers": 99, "ubatch-size": 64, "cache-type-k": "q8_0", "cache-type-v": "q8_0",
                     "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}},
                    {"max": 131072, "args": {"fit": "off", "load-mode": "none", "n-gpu-layers": 99, "ubatch-size": 32, "cache-type-k": "q4_0", "cache-type-v": "q4_0",
-                    "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}}]},
-        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
-         "speed": "tahmini: üretim ~10-17 t/s, prompt ~25-45 t/s (aynı ayarlar PC1 CPU'sunda 17 / 44 t/s)",
-         "experimental": "Q6_K PC2'nin RAM'ine sığmıyor: uzmanlar ~23 GB ister, PC2'de uygulamalar kapalıyken bile ~20 GB boş kalıyor; diskten sayfalanır ve çok yavaşlar. PC2 için Q5 sürümünü kullan.",
-         "note": "Tüm uzmanlar RAM'de ve CPU'da hesaplanıyor (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV.",
-         "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
-                    "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
+                    "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}}]}
       ]
     },
     {
@@ -474,7 +468,7 @@
         "default": "high"},
       "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
-      "notes": "Sansürsüz: AtomicChat'in rank-1 LoRA'sı (44 MB) Q6_K tabanın üstüne uygulanır (--lora); taban dosya Inkling 2 Mini ile ortak. Yayıncının ölçümü: ret 81/81 → 0, KL 0.0078, MMLU 80.65 → 79.15. Sohbet şablonu resmi şablonla aynı.",
+      "notes": "Sansürsüz: AtomicChat'in rank-1 LoRA'sı (44 MB) Q6_K tabanın üstüne uygulanır (--lora); taban dosya Inkling 2 Mini ile ortak. Yayıncının ölçümü: ret 81/81 → 0, KL 0.0078, MMLU 80.65 → 79.15. Sohbet şablonu resmi şablonla aynı. PC2'de çalışmaz (Q6_K uzmanları ~23 GB: PC2'de açıldığında 22.8 GB RAM kullandı, 0.6 GB boş kaldı); PC2 için IQ4_NL ya da Q5 sürümünü seç.",
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
          "experimental": "Topluluk sansürsüz sürümü (LoRA). PC1'de denendi: kısa sohbet, Türkçe ve 10k prompt temiz; ret davranışı ölçülmedi. LoRA üretimi yavaşlatıyor.",
@@ -483,13 +477,7 @@
          "tiers": [{"max": 65536, "args": {"fit": "off", "load-mode": "none", "n-gpu-layers": 99, "ubatch-size": 64, "cache-type-k": "q8_0", "cache-type-v": "q8_0",
                     "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}},
                    {"max": 131072, "args": {"fit": "off", "load-mode": "none", "n-gpu-layers": 99, "ubatch-size": 32, "cache-type-k": "q4_0", "cache-type-v": "q4_0",
-                    "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}}]},
-        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
-         "experimental": "PC2'de denenmedi: Q6_K tabanın uzmanları ~23 GB RAM ister, PC2'nin boş RAM'ine sığmaz; LoRA ayrıca yavaşlatır.",
-         "speed": "tahmini: üretim birkaç t/s (RAM'e sığmazsa diskten sayfalanır)",
-         "note": "Tüm uzmanlar RAM'de ve CPU'da hesaplanıyor (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV.",
-         "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
-                    "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
+                    "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}}]}
       ]
     },
     {
@@ -508,7 +496,7 @@
         "default": "high"},
       "sampling": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
       "sampling_think": {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0},
-      "notes": "Sansürsüz: OpenUncensored'ın 20 dikkat çıkış katmanına rank-2 düzenlemesi (Abiray GGUF, imatrix). Yayıncının ölçümü: ret 32/32 → 0, MMLU 78.95 → 79.47. Sohbet şablonu resmi şablonla aynı.",
+      "notes": "Sansürsüz: OpenUncensored'ın 20 dikkat çıkış katmanına rank-2 düzenlemesi (Abiray GGUF, imatrix). Yayıncının ölçümü: ret 32/32 → 0, MMLU 78.95 → 79.47. Sohbet şablonu resmi şablonla aynı. PC2'de çalışmaz (Q6_K uzmanları ~21.5 GB; aynı boydaki Inkling Q6_K PC2'de 22.8 GB RAM kullandı, 0.6 GB boş kaldı); PC2 için IQ4_NL ya da Q5 sürümünü seç.",
       "profiles": [
         {"id": "pc1", "label": "PC1 tek", "host": "PC1", "rpc": [], "ctx_default": 65536, "ctx_max": 131072,
          "experimental": "Topluluk sansürsüz sürümü. PC1'de denendi: kısa sohbet, Türkçe ve 10k prompt temiz; ret davranışı ölçülmedi.",
@@ -517,13 +505,7 @@
          "tiers": [{"max": 65536, "args": {"fit": "off", "load-mode": "none", "n-gpu-layers": 99, "ubatch-size": 64, "cache-type-k": "q8_0", "cache-type-v": "q8_0",
                     "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}},
                    {"max": 131072, "args": {"fit": "off", "load-mode": "none", "n-gpu-layers": 99, "ubatch-size": 32, "cache-type-k": "q4_0", "cache-type-v": "q4_0",
-                    "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}}]},
-        {"id": "pc2", "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
-         "experimental": "PC2'de denenmedi: uzmanlar ~21.5 GB RAM ister, PC2'de uygulamalar kapalıyken bile sınırda. PC2 için Q5 sürümünü kullan.",
-         "speed": "tahmini: RAM'e sığarsa üretim ~9 t/s, prompt ~15-19 t/s",
-         "note": "Tüm uzmanlar RAM'de ve CPU'da hesaplanıyor (--no-op-offload); GPU'da yalnız dikkat katmanları ve q4_0 KV.",
-         "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
-                    "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]}
+                    "override-tensor": "blk\\.([0-5]|1[89]|2[0-3])\\.ffn_.*_exps=CPU"}}]}
       ]
     },
     {
