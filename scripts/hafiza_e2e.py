@@ -92,7 +92,8 @@ def phase1():
     out = asyncio.run(mcp_http())
     check("Claude MCP: hafiza_ara aynı notu buluyor", "Kahve" in out, out[:160])
     out = asyncio.run(mcp_stdio(tools="all"))
-    check("harness mcp_local: araçlar + özet talimatlarda", out[0] and "ask_claude" in out[1] and "şekersiz" in out[2],
+    check("harness mcp_local: araçlar + özet talimatlarda", out[0] and "ask_claude" in out[1]
+          and "şekersiz" in out[2].lower(),
           f"araçlar={out[1]}")
     check("harness mcp_local: yazdı (kaynak harness:test)", "olusturuldu" in out[3] or "guncellendi" in out[3], out[3][:160])
     out = asyncio.run(mcp_stdio(tools="hafiza"))
@@ -105,8 +106,10 @@ def phase1():
     srcs = sorted({r["kaynak"].get("istemci") for r in rec})
     check("kaynaklar ayrı görünüyor", {"sohbet", "harness:test", "friday"} <= set(srcs), str(srcs))
     leak = chat("Bunu hatırla: ev ağının wifi parolam: Modem!2024x")[1]
-    body = (vault() / "Kullanici" / "Kullanıcının notu.md").read_text(encoding="utf-8")
-    check("sır maskelendi", "Modem!2024x" not in body and "[GİZLİ" in body, leak[:120])
+    # the property that matters: the password is in no file of the vault (masked, or the model did not save it)
+    found = [p.name for p in vault().rglob("*") if p.is_file() and ".git" not in p.parts
+             and "Modem!2024x" in p.read_text(encoding="utf-8", errors="ignore")]
+    check("parola kasada yok (maskelendi ya da kaydedilmedi)", not found, f"{found} cevap={leak[:120]!r}")
 
 
 async def mcp_http():

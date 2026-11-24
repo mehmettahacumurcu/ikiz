@@ -653,6 +653,9 @@ async def summarize_idle():
             conv = await asyncio.to_thread(get, c["id"])
         except (OSError, ValueError):
             continue
+        msgs = conv["messages"]
+        if msgs and msgs[-1]["role"] == "user" and time.time() - c["updated"] < 6 * DAY_IDLE:
+            continue  # an answer is still on its way (a slow model): summarize the whole exchange later
         text = _day_summary(conv, done)
         if text:
             r = await hafiza.log_day(text, {"istemci": "sohbet", "pc": CFG["name"], "sohbet": conv["id"]})

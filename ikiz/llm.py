@@ -362,9 +362,9 @@ def stop(key):
     _save_state()
 
 
-def _probe(url, timeout=1.5):
+def _probe(url, timeout=1.5, key=False):
     try:
-        r = httpx.get(url, timeout=timeout)
+        r = httpx.get(url, timeout=timeout, headers={"Authorization": f"Bearer {api_key()}"} if key else None)
         return r.status_code, (r.json() if "json" in r.headers.get("content-type", "") else None)
     except (httpx.HTTPError, ValueError):
         return None, None
@@ -536,7 +536,8 @@ def external_server():
     """A llama-server on our port that this agent did not start (the user's own scripts)."""
     if _alive("server"):
         return None
-    code, data = _probe(f"http://127.0.0.1:{CFG['llm']['server_port']}/v1/models")
+    # with ikiz's key: a server started by hand with --api-key-file (ikiz's key) answers /v1/models only then
+    code, data = _probe(f"http://127.0.0.1:{CFG['llm']['server_port']}/v1/models", key=True)
     if code != 200:
         return None
     return {"port": CFG["llm"]["server_port"], "models": [x.get("id") for x in (data or {}).get("data", [])]}

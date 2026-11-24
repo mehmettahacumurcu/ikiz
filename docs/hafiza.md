@@ -156,3 +156,8 @@ Her uç tüm PC'lerde vardır; sahip olmayan PC isteği sahibine iletir.
   - Model: llm.server_port'ta `scripts/friday_mock_llm.py` ya da gerçek bir `llama-server`.
   - 1. aşama: "bunu hatırla" → not, frontmatter, git, kaynak; yeni sohbette hatırlama; Claude MCP; harness `mcp_local`; geçit kipi; Friday; sır maskeleme.
   - 2. aşama (ajan yeniden başlatıldıktan sonra): hâlâ hatırlıyor; günlük özetleri.
+  - Gerçek modelle denendi: gemma-4-e4b, CPU'da (`--device none`), PC1, 2026-11-24. Sonuç 14/14 + 3/3.
+    - Model "hatırla"da notu kendisi yazdı.
+    - Yeni sohbette ve ajan yeniden başladıktan sonra hatırladı.
+    - Friday önce aradı, sonra yazdı.
+    - Parolayı kaydetmeyi kendisi reddetti.
