@@ -13,11 +13,13 @@
 # sebeple kapanırsa onu geri getirir.
 param(
     [Parameter(Mandatory)] [ValidateSet('kur', 'kaldir', 'durum')] [string]$Adim,
-    [string]$Kok = (Split-Path $PSScriptRoot),
+    [string]$Kok = '',
     [string]$Ad = 'ikiz-bekci',
     [int]$Dakika = 5
 )
 $ErrorActionPreference = 'Stop'
+# PowerShell 5.1 leaves $PSScriptRoot empty in param defaults: the repo root (parent of scripts\) is found here
+if (-not $Kok) { $Kok = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path) }
 $user = "$env:USERDOMAIN\$env:USERNAME"
 
 switch ($Adim) {
