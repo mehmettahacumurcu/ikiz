@@ -101,8 +101,8 @@ class Upstream:
         return streamablehttp_client(f"{URL}/mcp", headers={"Authorization": f"Bearer {TOKEN}"}, timeout=30,
                                      sse_read_timeout=read_timeout)
 
-    async def load(self):
-        for attempt in range(6):
+    async def load(self, attempts=3):
+        for attempt in range(attempts):
             try:
                 async with self._client(60) as (r, w, _):
                     async with ClientSession(r, w) as s:
@@ -114,7 +114,8 @@ class Upstream:
                         return
             except Exception as e:  # noqa: BLE001 - the agent may be restarting: retry, then serve what we have
                 self.error = f"{e.__class__.__name__}: {e}"
-                await asyncio.sleep(min(10, 1 + attempt * 2))
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(1 + attempt)
 
     async def call(self, name, args):
         async with self._client() as (r, w, _):
@@ -207,8 +208,9 @@ async def _only_known(read, write, out):
 
 
 async def main():
+    # stdio first: the app gives an extension ~30 s to answer initialize. The agent's tools are fetched with the
+    # first tools/list (a few short tries), so a slow or restarting agent does not cost the extension.
     import anyio
-    await up.load()
     server = build()
     async with stdio_server() as (r, w):
         send, recv = anyio.create_memory_object_stream(100)

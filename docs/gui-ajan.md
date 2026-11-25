@@ -170,7 +170,11 @@ Her PC'nin ikiz ajanında çalışır. `pc` ile hedef seçilir. Claude Code da a
   - Masaüstü denemesi (koordinatörün verdiği ~3 dk; yalnızca Goose ve Not Defteri penceresi):
     - **Onay penceresi çalıştı.** Goose, `load_skill`, `shell` ve iki uzantı yönetimi isteği için onay sordu ve cevabı bekledi. Cevapları ekranı izleyen kullanıcı verdi (`shell` için "her zaman izin ver"). ikiz bir sonraki açılışta `shell`'i yeniden "önce sor"a çeker.
     - **Not Defteri'ne yazma doğrulanamadı.** ikiz uzantısı Goose Desktop'ta açılamadı. Desktop önce MCP'nin yeni taslaktaki `server/discover` isteğini gönderiyor; ikiz'in kullandığı mcp 1.30 buna "geçersiz parametre" diyor ve Goose uzantıyı bırakıyor. Model ekran araçlarını bulamayınca Not Defteri'ni Goose'un `shell` aracıyla açtı; Not Defteri'ne bir şey yazılmadı.
-    - Düzeltme: `mcp_gui.py` tanımadığı istekleri "method not found" (-32601) ile cevaplıyor, Goose da `initialize`'a düşüyor (kariyer sunucusunun mcp 2.3'ü de böyle yapıyor). `goose acp` ile açılan oturumda ikiz ve kariyer uzantıları hatasız yüklendi. Goose Desktop penceresinde ~2 dk'lık bir tekrar deneme gerekiyor.
+    - Kayıtta asıl neden şu çıktı: uzantı 36 sn içinde `initialize`'a cevap vermedi, Goose da süreci kapattı. Vekil açılışta ajana bağlanmayı 6 kez (~35 sn) deniyor, bu sırada stdio'yu hiç açmıyordu. Model uzantıyı yeniden açınca ikinci açılış başarılı oldu.
+    - Düzeltmeler:
+      - Vekil stdio'yu hemen açıyor; ajanın araç listesini ilk `tools/list`'te kısa denemelerle alıyor. Ajan kapalıyken bile `initialize` 3 sn'de cevaplanıyor.
+      - Tanımadığı istekleri (`server/discover`) "method not found" (-32601) ile cevaplıyor; kariyer sunucusunun mcp 2.3'ü de böyle yapıyor.
+    - Sonra `goose acp` ile açılan oturumda ikiz ve kariyer uzantıları hatasız yüklendi. Goose Desktop penceresinde ~2 dk'lık bir tekrar deneme gerekiyor.
 
 ## Kullanıcının yapacakları
 
