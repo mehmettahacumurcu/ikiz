@@ -326,6 +326,11 @@ function llmRenderModels() {
 function llmRenderOpenBar() {
   const hs = $("#llm-open-h"); if (!hs) return;
   const pref = llmOpenPref();
+  // an install cleared this PC's list (null): read it again, else the picker stays empty
+  if (L.harness[pref.pc] === null && !L.hLoading) {
+    L.hLoading = true;
+    llmLoadHarness().finally(() => { L.hLoading = false; if (L.harness[pref.pc]) llmRenderOpenBar(); });
+  }
   const list = L.harness[pref.pc]?.harnesses || [];
   const tools = S.llm[pref.pc]?.tools || {};
   const ready = (h) => (tools[h.id] ? tools[h.id].ok && (h.id !== "pi" || tools.node?.ok) : h.installed);
@@ -344,11 +349,14 @@ function llmRenderOpenBar() {
     else btn = `<button class="primary sm" id="llm-open-install" title="Önce bu PC'deki ya da ağdaki kopya, yoksa resmi kaynak">${esc(h.name)}'i ${esc(pref.pc)}'ye kur</button>`;
     if (job?.state === "error") hint = `kurulamadı: ${job.error || ""}`;
   }
+  // the GUI agent: what was carried over from Claude Code, screen control (gui.js)
+  if (h?.gui && ready(h)) btn += `<button class="sm" id="llm-open-gui" title="Claude Code'dan aktarılan MCP ve skill'ler, ekran kontrolü ve acil durdurma">Aktarılanlar · ekran kontrolü</button>`;
   const el = $("#llm-open-hint");
   const htmlHint = `${btn}<span class="faint small">· ${esc(hint)}</span>`;
   if (el.dataset.h !== htmlHint) {
     el.dataset.h = htmlHint; el.innerHTML = htmlHint;
     const ib = $("#llm-open-install"); if (ib) ib.onclick = () => llmInstallTools(pref.pc, [h.id]);
+    const gb = $("#llm-open-gui"); if (gb) gb.onclick = () => guiOpen(pref.pc);
   }
   if (job?.state === "done" && !h.installed) L.harness[pref.pc] = null, llmLoadHarness().then(llmRenderOpenBar);
   llmRenderDirBar(pref);
@@ -657,6 +665,7 @@ function llmHarnessToast(r, detail) {
     return toast(`${r.harness} açılamadı`, `${r.pc} PC'sinde ${r.error}. Pencere hata mesajıyla açık duruyor.${tail ? `\n\n${tail}` : ""}`,
       "error", mach(r.pc), { sticky: true });
   }
+  if (r.gui && r.synced) detail += ` · Claude Code'dan ${r.synced.mcp} MCP, ${r.synced.skill} skill${r.vision ? " · görsel açık" : ""}${r.restarted ? " · açık olan pencere yeni modelle yeniden açıldı" : ""}`;
   const win = r.window ? `'${r.window}' penceresi` : "yeni pencere";
   if (r.front) return toast(`${r.harness} açıldı`, `${r.pc} PC'sinde ${win} öne getirildi · ${detail}`, "success", mach(r.pc));
   toast(`${r.harness} açıldı — görev çubuğuna bak`, `${r.pc} PC'sinde ${win} açıldı ama öne gelemedi; görev çubuğunda yanıp sönüyor · ${detail}`, "warn", mach(r.pc));

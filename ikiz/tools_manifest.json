@@ -42,6 +42,12 @@
       "zip": [{"url": "https://github.com/aaif-goose/goose/releases/download/v1.57.0/goose-x86_64-pc-windows-msvc.zip",
                "size": 53045496, "sha256": "1ab2117ceec37f95be4d3ad0cdb921d3e97fd8b0fa244046631ecf4b7619d502"}]
     },
+    "goose-desktop": {
+      "name": "Goose Desktop", "kind": "harness", "version": "1.61.0", "check": "Goose.exe",
+      "zip": [{"url": "https://github.com/aaif-goose/goose/releases/download/v1.61.0/Goose-win32-x64.zip",
+               "size": 237837767, "sha256": "0c8a7cd368788300796bf407addc14159aa16c55ea7760ff55d4af83b0fa7ee9"}],
+      "note": "Goose'un masaüstü (Electron) uygulaması: sohbet penceresi, araç onayları, skill'ler, oturum geçmişi. Taşınabilir zip; kurulum programı çalıştırılmaz. Ayarları ve oturumları tools\\goose-desktop\\home'da."
+    },
     "node": {
       "name": "Node.js", "kind": "runtime", "version": "v26.13.1", "check": "node.exe",
       "zip": [{"url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip",

@@ -20,7 +20,7 @@ from pathlib import Path
 
 import httpx
 
-from . import chat_pcs, files
+from . import chat_pcs, ekran, files
 from .config import CFG, peer_by_name
 from .events import bus
 from .system import NO_WINDOW, _shell_argv, kill_tree, lan_ip, run_command as _run, sampler
@@ -367,6 +367,7 @@ LOCAL = {f.__name__: f for f in (
     send_file, transfer_status, start_job, job_status, stop_job, claude_sessions, claude_projects,
     claude_run, claude_run_status, claude_run_stop, notify,
 )}
+LOCAL.update({f.__name__: f for f in ekran.TOOLS})  # computer use (screenshots, mouse, keyboard) with its guards
 
 
 # ---- dispatch -------------------------------------------------------------------
@@ -409,6 +410,8 @@ def _timeout(name, args):
         return min(float(args.get("wait_sec") or 0), 1800) + 60
     if name in ("search_files", "find_files"):
         return SEARCH_SECONDS + 30
+    if name == "ekran_yaz":
+        return 150
     return 60
 
 

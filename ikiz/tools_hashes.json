@@ -205,6 +205,18 @@
     }
    }
   ],
+  "goose-desktop": [
+   {
+    "variant": "1.61.0 win32-x64",
+    "files": {
+     "Goose.exe": "2f59fca03f6a4987d0c0068c51818662989d2466320acf0a920bbeb9c6ad28d1",
+     "resources\\app.asar": "2683f5bd3f024103be2df1b4fb5fe77e528454cf8b1a00ce3fa97f73451e7fd1",
+     "resources\\bin\\goose.exe": "19e92e0488245d7651704be2c24541420fa9edca31219dd069a56258877e22b0",
+     "resources\\bin\\uv.exe": "b1645e948603c12dd741987d0c072471195e18dd299b42334477ceac694f0af8",
+     "resources\\bin\\uvx.exe": "0305c488dc29c16df1483c02a902d21a6798b0744f8e9eb34271d6b3e4bf6e2a"
+    }
+   }
+  ],
   "node": [
    {
     "files": {

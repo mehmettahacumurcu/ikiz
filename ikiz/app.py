@@ -16,7 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, api_claude, api_setup, api_tools, audio, claude, deskflow, discovery, files, llm, runs
-from . import api_friday, api_gateway, api_hafiza, api_kariyer, api_llm, api_okuma, gateway, llm_proxy, yasam
+from . import (api_friday, api_gateway, api_gui, api_hafiza, api_kariyer, api_llm, api_okuma, gateway, llm_proxy,
+               yasam)
 from . import restart as restarter
 from .api_audio import router as audio_router
 from .config import CFG, peer_by_name
@@ -47,6 +48,8 @@ async def lifespan(_app):
     # sleep / wake / shutdown notices in logs/yasam.log; on waking up the other PCs are checked again at once
     yasam.power_watch(on_resume=discovery.wake)
     yasam.clock_watch(on_resume=discovery.wake)
+    from . import ekran
+    ekran.start()  # the emergency stop for screen control (Ctrl+Alt+End) on this PC
     from . import whatsapp
     threading.Thread(target=whatsapp.autostart, daemon=True).start()  # a paired read-only WhatsApp keeps syncing
     day_logs = asyncio.create_task(_day_logs())
@@ -83,6 +86,7 @@ app.include_router(api_friday.router)
 app.include_router(api_gateway.router)
 app.include_router(api_hafiza.router)
 app.include_router(api_okuma.router)
+app.include_router(api_gui.router)
 app.include_router(llm_proxy.router)  # /llm/<client>/v1/...: checks the llama-server key itself
 
 

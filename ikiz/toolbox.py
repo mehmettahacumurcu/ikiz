@@ -309,7 +309,9 @@ def _not_running(tid, dest):
 def _finish(tid, t, tmp, dest, j):
     if not (tmp / t["check"]).exists():
         # an archive that wraps everything in one folder: use the folder that holds the check file
-        hit = next(tmp.rglob(Path(t["check"]).name), None)
+        # (the shallowest hit: Goose Desktop also carries resources\bin\goose.exe, and Windows matches names
+        # case-insensitively)
+        hit = min(tmp.rglob(Path(t["check"]).name), key=lambda p: len(p.parts), default=None)
         if not hit:
             raise RuntimeError(f"kurulumda {t['check']} bulunamadı")
         inner = hit.parent

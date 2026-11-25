@@ -229,6 +229,100 @@ async def notify(title: str, message: str = "", pc: str = "") -> str:
     return await _call("notify", locals())
 
 
+# ---- computer use (ekran.py: screenshots, mouse, keyboard on any PC, with the guards there) ---------------------
+
+OTURUM = ("oturum: leave empty (a client's own session id; apps allowed with ekran_uygulama_izni belong to it).")
+
+
+def _ekran_doc(text):
+    def deco(fn):
+        fn.__doc__ = f"{text}\n{PC}\n{OTURUM}"
+        return fn
+    return deco
+
+
+@mcp.tool(structured_output=False)
+@_ekran_doc("Screenshot of the PC's primary screen (PNG, scaled to `genislik` px wide) with the foreground window and "
+            "the cursor. Coordinates for ekran_tikla / ekran_kaydir are in THIS image. Loop: screenshot -> decide -> "
+            "one action -> screenshot to verify. Refused while the user plays a game there or screen control is off.")
+async def ekran_goruntu(genislik: int = 1280, pc: str = "", oturum: str = ""):
+    r = await _call("ekran_goruntu", {"genislik": genislik, "pc": pc, "oturum": oturum})
+    import base64
+    import json as _json
+
+    from mcp.server.fastmcp import Image
+    png = base64.b64decode(r.pop("png_b64"))
+    return [_json.dumps(r, ensure_ascii=False), Image(data=png, format="png")]
+
+
+@mcp.tool()
+@_ekran_doc("Screen control status on that PC: on/off, emergency stop (Ctrl+Alt+End there), blocking games, the apps "
+            "this session may control, recent actions.")
+async def ekran_durum(pc: str = "", oturum: str = "") -> dict:
+    return await _call("ekran_durum", locals())
+
+
+@mcp.tool()
+@_ekran_doc("Visible windows (title, app, box in the last screenshot's coordinates, allowed for this session or not).")
+async def ekran_pencereler(pc: str = "", oturum: str = "") -> list:
+    return await _call("ekran_pencereler", locals())
+
+
+@mcp.tool()
+@_ekran_doc("Ask to control one app's windows in this session (e.g. notepad.exe). The user approves it. Shells, "
+            "Explorer, system tools, password managers and agent apps are never allowed.")
+async def ekran_uygulama_izni(uygulama: str, pc: str = "", oturum: str = "") -> dict:
+    return await _call("ekran_uygulama_izni", locals())
+
+
+@mcp.tool()
+@_ekran_doc("Start a program without arguments (notepad, calc, chrome or a full .exe path) and allow this session to "
+            "control it. The user approves it.")
+async def ekran_uygulama_ac(uygulama: str, pc: str = "", oturum: str = "") -> dict:
+    return await _call("ekran_uygulama_ac", locals())
+
+
+@mcp.tool()
+@_ekran_doc("Bring an allowed app's window to the front (part of its title and/or the app name).")
+async def ekran_pencere_sec(baslik: str = "", uygulama: str = "", pc: str = "", oturum: str = "") -> dict:
+    return await _call("ekran_pencere_sec", locals())
+
+
+@mcp.tool()
+@_ekran_doc("Click at (x, y) of the last screenshot inside an allowed app. dugme: sol | sag | orta; cift: double "
+            "click. Buttons that look irreversible (send, buy, pay, delete, publish, confirm...) are refused: use "
+            "ekran_kritik_tikla for those, only when the user asked for it.")
+async def ekran_tikla(x: int, y: int, dugme: str = "sol", cift: bool = False, pc: str = "", oturum: str = "") -> dict:
+    return await _call("ekran_tikla", locals())
+
+
+@mcp.tool()
+@_ekran_doc("Click an irreversible-looking button (send, buy, pay, delete...) at (x, y) of the last screenshot. "
+            "neden: why the user wants it (shown in the approval). The user approves every call.")
+async def ekran_kritik_tikla(x: int, y: int, neden: str, dugme: str = "sol", pc: str = "", oturum: str = "") -> dict:
+    return await _call("ekran_kritik_tikla", locals())
+
+
+@mcp.tool()
+@_ekran_doc("Type text into the focused field of the allowed app in front (\\n = Enter, \\t = Tab). Never into "
+            "password, card, PIN or verification-code fields: those are the user's.")
+async def ekran_yaz(metin: str, pc: str = "", oturum: str = "") -> dict:
+    return await _call("ekran_yaz", locals())
+
+
+@mcp.tool()
+@_ekran_doc("Press a key or shortcut in the allowed app in front: enter, tab, esc, ctrl+s, alt+tab, f5, up... "
+            "Win-key shortcuts are refused.")
+async def ekran_tus(tuslar: str, pc: str = "", oturum: str = "") -> dict:
+    return await _call("ekran_tus", locals())
+
+
+@mcp.tool()
+@_ekran_doc("Scroll at (x, y) of the last screenshot inside an allowed app: miktar < 0 down, > 0 up (wheel notches).")
+async def ekran_kaydir(x: int, y: int, miktar: int = -3, pc: str = "", oturum: str = "") -> dict:
+    return await _call("ekran_kaydir", locals())
+
+
 # ---- local LLMs (llama.cpp on the home PCs, see llm_tools.py) ----------------------
 
 @mcp.tool()
