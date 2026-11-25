@@ -26,6 +26,8 @@ PORT = int(os.environ.get("IKIZ_DISCOVERY_PORT") or 7779)
 HOST = os.environ.get("IKIZ_HOSTNAME") or socket.gethostname()  # the name peers may try when our IP is stale
 WATCH_EVERY = 10   # seconds between peer health checks
 TRUST_FOR = 30     # a URL verified this recently is used without asking /api/hello again
+LISTEN_RETRY = 5   # seconds before the beacon listener binds again
+_wake = threading.Event()
 
 _lock = threading.RLock()
 state = {}  # peer name (lower) -> {"online", "url", "checked", "error"}
@@ -110,18 +112,32 @@ def handle_beacon(data, ip):
 
 
 def _listen(bind):
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try:
-        s.bind((bind, PORT))
-    except OSError:
-        return
+    """Receives the other PCs' beacons. The socket is made again whenever it breaks (a network adapter going away
+    at sleep or an address change can leave it dead) and binding is retried (no network yet right after logon)."""
     while True:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            data, (ip, _) = s.recvfrom(2048)
-            handle_beacon(data, ip)
-        except Exception as e:  # one bad packet must not end discovery
-            bus.emit("error", "Keşif paketi işlenemedi", repr(e), "warn")
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((bind, PORT))
+        except OSError:
+            s.close()
+            time.sleep(LISTEN_RETRY)
+            continue
+        errors = 0
+        while errors < 5:
+            try:
+                data, (ip, _) = s.recvfrom(2048)
+                errors = 0
+            except OSError:  # e.g. WinError 10054/10052 after a network change: try again, then rebuild
+                errors += 1
+                time.sleep(1)
+                continue
+            try:
+                handle_beacon(data, ip)
+            except Exception as e:  # one bad packet must not end discovery
+                bus.emit("error", "Keşif paketi işlenemedi", repr(e), "warn")
+        s.close()
+        time.sleep(LISTEN_RETRY)
 
 
 # ---- the peer list ----------------------------------------------------------------
@@ -291,7 +307,16 @@ def _watch():
                 list(pool.map(lambda p: check(p["name"]), list(CFG["peers"])))
             except Exception as e:  # keep watching whatever happens
                 bus.emit("error", "Eş PC denetimi hata verdi", repr(e), "warn")
-            time.sleep(WATCH_EVERY)
+            _wake.wait(WATCH_EVERY)
+            _wake.clear()
+
+
+def wake():
+    """The PC woke up (or its network came back): check the other PCs now, with a few retries while Wi-Fi/DHCP
+    settle. Addresses that changed are found again by beacon or by computer name (check / _via_host)."""
+    for delay in (0, 5, 15, 30):
+        time.sleep(delay)
+        _wake.set()
 
 
 def start(beacons=True, bind="0.0.0.0"):

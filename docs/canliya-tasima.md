@@ -245,6 +245,41 @@ Bu adım Claude'a ikiz MCP'si üzerinden yaptırılacaksa `-Bekci` eklenmeli.
       sistem talimatı, araçlar, mesajlar, cevap ve token sayıları var. Kayıtta token ya da API anahtarı geçmiyor.
 - [ ] PC'yi yeniden başlatınca ajan Başlangıç kısayoluyla açılıyor (kısayol değişmedi).
 
+## Ajanın açık kalması (yaşam kaydı, bekçi görevi)
+
+**25 Kasım'daki "uykudan sonra kapandı" olayı uyku değildi.** Olay günlüğü şunu gösterdi:
+- 02:23:56'da Başlat menüsünden **Kapat** seçilmiş (User32 1074).
+- Hızlı başlatma açık (`HiberbootEnabled=1`). Bu yüzden kapatma uyku gibi görünür: oturum kapanır, bütün
+  kullanıcı süreçleri (pythonw dahil) biter, açılış hibrit önyüklemedir (Kernel-Boot 27, tür 0x1).
+- 24 Kasım 15:42'deki de bir **Yeniden başlat** idi.
+- Ajan çökmedi; Windows'la birlikte kapandı.
+
+Oturum açılınca Windows önce Run anahtarındaki programları sırayla açar (Steam ~30 sn, Riot ~25 sn...). Başlangıç
+klasörünü en son açar. `ikiz.lnk` bu yüzden oturum açıldıktan **~2 dakika sonra** çalıştı (13:58:45 → 14:00:34).
+`agent.log`'un sonundaki "port 7777 kullanımda" hataları, elle başlatmanın bu gecikmiş açılışla çakışmasıydı.
+
+Bundan sonra:
+- **`logs\yasam.log`** (zaman damgalı) şunları kaydeder:
+  - ajanın başlamasını ve kapanmasını;
+  - yakalanmayan hataları;
+  - Windows'un uyku/uyanma ve oturum bitirme (kapat, yeniden başlat, oturum kapat) bildirimlerini;
+  - ikinci bir başlatmanın sessizce çıkmasını;
+  - bekçinin başlatmalarını.
+
+  `agent.log` her başlatmada zaman damgalı bir satırla açılır. Bildirimleri görünmeyen bir pencere alır; saatin
+  ileri atlaması da yedek uyku işaretidir.
+- **Uyanınca:** Eş PC denetimi hemen ve birkaç kez tekrar çalışır. Adresi değişen PC (DHCP) işaretinden ya da
+  bilgisayar adından yeniden bulunur. İşaret dinleyicisi ağ koparsa soketini yeniden açar; açılışta ağ yoksa
+  bağlanmayı yeniden dener.
+- **İkinci kopya:** Ajan çalışırken ikinci kopya başlatılırsa (kısayol + bekçi) hata yığını yazmadan çıkar.
+- **Bekçi görevi** (`scripts\bekci-gorevi.ps1`, kullanıcı onayıyla kurulur):
+  - Görev Zamanlayıcı'da `ikiz-bekci` görevi oturum açılınca hemen ve 5 dakikada bir `pythonw -m ikiz.bekci`
+    çalıştırır.
+  - Ajan çalışıyorsa hiçbir şey yapmaz. Çalışmıyorsa (ve `/api/restart` sürmüyorsa) başlatır.
+  - Yönetici izni gerekmez; yalnızca bu kullanıcının oturumunda çalışır.
+  - Kurulum: `powershell -ExecutionPolicy Bypass -File .\scripts\bekci-gorevi.ps1 -Adim kur` (kaldırmak için
+    `-Adim kaldir`, bakmak için `-Adim durum`). `ikiz.lnk` kalabilir.
+
 ## Geri dönüş
 
 - **Otomatik:** `gecis` yeni ajanı 120 sn'de sağlıklı göremezse kendisi 4bd8d7a'ya döner.
