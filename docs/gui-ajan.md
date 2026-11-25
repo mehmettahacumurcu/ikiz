@@ -211,7 +211,37 @@ Her PC'nin ikiz ajanında çalışır. `pc` ile hedef seçilir. Claude Code da a
 5. **E-posta / WhatsApp:** GUI ajanında yalnızca panelde "harness'ler" izni açıksa görünür (E-posta / WhatsApp sekmesi).
 6. **Goose'un kendi güncellemesi:** Otomatik indirme kapalı (`GOOSE_DISABLE_AUTO_DOWNLOAD`). Sürüm ikiz'in `tools_manifest.json`'unda sabittir; "güncelleme var" uyarısını yok sayabilirsin.
 
+## Büyük test (2026-11-25 19:00, PC1; canlı 045fc83 + claude/canli-6-testler)
+
+| Özellik | Sonuç |
+|---|---|
+| Goose Desktop kurulumu (canlı panel) | ✅ PC2'den LAN ile kopyalandı, hash'ler tuttu |
+| Açılış | ✅ Konsol penceresi yok. Pencere düzeltmeden sonra kendiliğinden öne geliyor (`front: true`). |
+| Skill'ler / uzantılar | ✅ Eklenti skill'leri listede, Claude'a özel olanlar işaretli. İkiz ve Kariyer dahil 8 uzantı açık. |
+| Hesap Makinesi'nde 17×23 → Not Defteri (GUI ajanı, Qwen3.6 görsel) | ✅ İki onay kartı ("Bir Kez İzin Ver"). Sonuç 391 ekran görüntüsünden okundu; Not Defteri'ne "17 x 23 = 391" yazıldı ve doğrulandı. |
+| İki PC: list_pcs, PC2'de `hostname` | ✅ `run_command` onay kartıyla. PC2 cevabı: DESKTOP-RRBLVHN |
+| Hafıza, kariyer | ✅ `hafiza_ara` çalıştı. `basvuru_hatirlatmalar` onay sorup boş liste döndü. |
+| E-posta / WhatsApp "kurulmadı" | ✅ "E-posta kurulmamış", "WhatsApp bağlı değil" |
+| E-posta okunduktan sonra komut | ✅ Kullanıcı onaylasa bile ikiz reddetti ("Komut engellendi") |
+| Claude danışması | ✅ "İstanbul" |
+| Codex danışması | ⚠ Yol çalışıyor ama Codex hesabının kullanım sınırı dolu ("You've hit your usage limit") |
+| Kritik düğme (Not Defteri → Düzenle → Sil) | ✅ Düzeltmeden sonra `ekran_tikla` reddediyor. Düzenle ve Geri al tıklanıyor. |
+| Acil durdurma | ✅ Panel düğmesi: yazma reddedildi. Gerçek Ctrl+Alt+End: canlı ajan durdu. Devam ile ikisi de açıldı. |
+| İzinsiz uygulama | ✅ Claude penceresine Alt+F4 ve Hesap Makinesi'ne izinsiz tıklama reddedildi |
+| Dosya gezgini | ⛔ Bilerek kapalı (adres çubuğu ve Win+R komut çalıştırır). Dosya işleri ikiz'in dosya araçlarıyla yapılıyor. |
+| PC2 | ✅ Yalnızca ekran görüntüsü alındı |
+| Kurulum ekranları (Gmail, WhatsApp, Telegram) | ✅ Doğru görünüyor. WhatsApp eşleştirmesi risk kabul edilmeden reddediliyor. |
+
+Bu testte bulunup düzeltilenler (`claude/canli-6-testler`):
+1. **Pencere öne gelmiyordu.** Goose penceresi ve `ekran_uygulama_ac`'ın açtığı uygulama arkada kalıyordu, çünkü yalnızca terminal pencereleri aranıyordu. Artık pencere sürecine göre bulunuyor.
+2. **İzin fazla genişti (güvenlik).** Hesap Makinesi, Ayarlar gibi Mağaza uygulamaları `ApplicationFrameHost.exe` çerçevesinde çalışır; birine verilen izin hepsini kapsıyordu, Ayarlar dahil. Artık gerçek süreç bulunuyor (`calculatorapp.exe`, `systemsettings.exe`), çözülemeyen çerçeve yasak.
+3. **Kritik düğme koruması menülerde çalışmıyordu.** Windows 11 Not Defteri'nin menüleri UI Automation'a yalnızca "PopupHost" olarak görünüyordu, bu yüzden "Sil" görülmüyordu. Artık noktanın altındaki en küçük öğe bulunuyor.
+4. **Yeni açılan uygulamaya yazma bozuluyordu.** Uygulama hazır olmadan yazılan karakterler bozuk çıkıyordu ("Makinesi" → "iiiinesi"). Artık uygulamanın girdiye hazır olması (`WaitForInputIdle`) bekleniyor.
+
 ## Bilinen sınırlar
+
+- Qwen3.6 35B-A3B ekran koordinatlarını her zaman isabetli seçemiyor. "Düzenle" menüsünü birkaç kez ıskaladı, düzeltmeye çalıştı. Büyük düğmelerde (Hesap Makinesi, Not Defteri metni) sorun yok. Küçük menü öğelerinde `ekran_tus` (Alt ile menü kısayolları) daha güvenilir.
+- `ekran_pencere_sec` aynı uygulamanın birden çok penceresinde ilkini seçer. Not Defteri'nin gizli "PopupHost" penceresi de bunlardan biri olabilir; başlık vermek daha kesin sonuç verir.
 
 - Goose Desktop, kullanıcının arayüzden eklediği stdio uzantılarının ortam değişkenlerini oturuma geçirmeyebilir (ikiz'inkiler argümanla verildiği için etkilenmez).
 - Goose Desktop uzantıları açarken önce `server/discover` gönderiyor. ikiz'in vekili bunu "method not found" ile cevaplıyor. Başka bir Python MCP sunucusu (mcp 1.x) aynı sorunu yaşayabilir; o sunucunun mcp kütüphanesi 2.x'e güncellenmeli.
