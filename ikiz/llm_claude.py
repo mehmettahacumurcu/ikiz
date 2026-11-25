@@ -95,7 +95,7 @@ async def ask(prompt, system=CONSULT_SYSTEM, model="sonnet", effort="low", timeo
 
 def transcript(messages, local_name="Yerel model", limit_chars=12000):
     """A conversation as plain text for Claude (newest kept when it is long)."""
-    who = {"user": "Kullanıcı", "local": local_name, "claude": "Claude"}
+    who = {"user": "Kullanıcı", "local": local_name, "claude": "Claude", "codex": "Codex"}
     parts = []
     for m in messages:
         if not m.get("content"):

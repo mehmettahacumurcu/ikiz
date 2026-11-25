@@ -358,6 +358,16 @@ tur sayısı (1–10; bir tur = iki tarafın birer mesajı), kimin başlayacağ�
 (ör. "kedileri savun") seçilir. Yerel modelin mesajları akışlı gelir, Claude'unkiler bütün halinde. **Durdur**
 istenen an keser. Her mesaj tamamlanınca kaydedilir ve tartışma geçmişte normal bir sohbet olarak durur.
 
+**(d) Claude yerine Codex.** Sohbet ayarlarındaki **Danışılan** seçimi (Claude / Codex) (a)–(c)'nin hepsini
+Codex'e çevirir: düğme "Codex'e sor" olur, model `ask_codex` aracını alır, tartışma Codex'le yapılır; mesajlar
+`[Codex]: …` olarak görünür. Harness'ler (opencode, Goose, pi, Hermes) MCP'de `ask_codex` aracını da görür.
+Codex, ikiz'in araç kutusundaki Codex CLI ile (`@openai/codex` 0.172.0, `tools/codex`, `locks/codex` kilidiyle
+`npm ci`) `codex exec --sandbox read-only --ephemeral` olarak çalışır: dosya yazamaz, oturum kaydetmez; soru
+komut satırında değil stdin'den gider. Giriş Codex masaüstü uygulamasının `~/.codex` oturumunu kullanır; ikiz
+`auth.json`'ı yalnızca var mı diye bakar, hiç okumaz. Giriş yoksa "Codex'e giriş yapılmamış" der; giriş
+kullanıcıya bırakılır (`codex login`). `GET /api/llm/codex` durumu, `POST /api/llm/ask-codex` tek soruyu verir.
+E-posta/WhatsApp okunmuş sohbetlerde `ask_codex`, `ask_claude` gibi onaysız çalışmaz.
+
 | Test (15 Kasım, Qwen3.6 PC1, Claude Haiku) | Sonuç |
 |---|---|
 | Claude'a sor | Claude, yerel modelin "en uzun nehir Fırat" hatasını düzeltti; yerel model sonraki mesajda bunu kabul etti |

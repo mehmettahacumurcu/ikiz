@@ -22,6 +22,7 @@ import subprocess
 import threading
 import time
 
+import httpx
 import psutil
 
 from . import llm, toolbox, wincred
@@ -183,6 +184,86 @@ def set_telegram_token(value):
     return status()
 
 
+# ---- Telegram: connect, test message, finding the user's id --------------------------------------------
+# These talk to the Bot API directly with the stored token (never returned or logged). IKIZ_TELEGRAM_API points them
+# and the gateway (platforms.telegram.extra.base_url) at another Bot API server: tests use a fake one.
+
+def tg_api():
+    return (os.environ.get("IKIZ_TELEGRAM_API") or "https://api.telegram.org").rstrip("/")
+
+
+def _tg(method, payload=None, token=None, timeout=20):
+    token = token or wincred.read(TG_SECRET)
+    if not token:
+        raise ValueError("Önce bot token'ını yapıştırıp Bağla'ya bas")
+    try:
+        r = httpx.post(f"{tg_api()}/bot{token}/{method}", json=payload or {}, timeout=timeout)
+        data = r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise ConnectionError(f"Telegram'a ulaşılamadı: {mask(str(e))}") from None
+    if not data.get("ok"):
+        desc = str(data.get("description") or f"HTTP {r.status_code}")
+        if r.status_code == 401:
+            raise PermissionError("Telegram bu token'ı tanımadı (BotFather'dan yeniden kopyala)")
+        raise RuntimeError(f"Telegram: {mask(desc)}")
+    return data.get("result")
+
+
+def telegram_connect(token=None):
+    """Bağla: stores a new token when given, checks it with getMe and starts (or restarts) the gateway when the
+    Telegram switch and the user id are set. Returns the bot's name, never the token."""
+    if token:
+        set_telegram_token(token)
+    me = _tg("getMe")
+    s = settings()
+    s["telegram"]["enabled"] = True
+    CFG["gateway"] = s
+    save(CFG)
+    out = {"bot": {"username": me.get("username"), "name": me.get("first_name")}, "started": False}
+    problems = _checks(s)
+    if problems:
+        out["problems"] = problems
+        return out
+    if running():
+        stop()
+    start()
+    out["started"] = True
+    return out
+
+
+def telegram_test():
+    """Test mesajı: sends one message from the bot to each allowed user id (the only people it answers)."""
+    s = settings()
+    ids = [x for x in (s["telegram"].get("users") or "").split(",") if x]
+    if not ids:
+        raise ValueError("Önce Telegram kullanıcı kimliğini gir")
+    me = _tg("getMe")
+    sent = []
+    for chat in ids:
+        _tg("sendMessage", {"chat_id": int(chat), "text": (
+            f"ikiz bağlantı testi ✓ Bu bot ({'@' + me.get('username') if me.get('username') else 'ikiz'}) "
+            "yalnızca sana cevap verir. Bir şey yaz, yerel model cevaplasın.")})
+        sent.append(chat)
+    bus.emit("gateway", "Telegram test mesajı gönderildi", f"{len(sent)} kişiye", "success")
+    return {"sent": sent, "bot": me.get("username")}
+
+
+def telegram_whoami():
+    """Kimliğimi bul: the people who wrote to the bot lately (Telegram keeps undelivered updates for a day). Only
+    while the gateway is stopped: two readers of the same bot conflict."""
+    if running():
+        raise RuntimeError("Geçit çalışırken kimlik aranamaz: önce durdur, bota bir mesaj yaz, sonra tekrar dene")
+    updates = _tg("getUpdates", {"timeout": 0, "allowed_updates": ["message"]}) or []
+    seen = {}
+    for u in updates:
+        f = (u.get("message") or {}).get("from") or {}
+        if f.get("id") and not f.get("is_bot"):
+            seen[str(f["id"])] = {"id": str(f["id"]), "name": " ".join(x for x in (f.get("first_name"),
+                                                                                  f.get("last_name")) if x),
+                                  "username": f.get("username")}
+    return {"people": list(seen.values())}
+
+
 # ---- paths -------------------------------------------------------------------
 
 def home():
@@ -266,6 +347,9 @@ def config_text(s, base, api_key, bridge=None):
         lines += [f"  {plat}:", "    enabled: false"]
     if bridge and "whatsapp" in on:
         lines += ["  whatsapp:", "    extra:", f"      bridge_script: {_y(str(bridge))}"]
+    if "telegram" in on and os.environ.get("IKIZ_TELEGRAM_API"):  # another Bot API server (tests: a fake one)
+        lines += ["  telegram:", "    extra:", f"      base_url: {_y(tg_api() + '/bot')}",
+                  f"      base_file_url: {_y(tg_api() + '/file/bot')}"]
     if memory or reading:
         lines += _memory_lines(memory, reading)
     return "\n".join(lines) + "\n"
@@ -306,7 +390,9 @@ def gateway_env(s, token=None, node_dir=None):
         env["PATH"] = str(node_dir) + os.pathsep + env.get("PATH", "")
     tg, wa = s["telegram"], s["whatsapp"]
     if tg["enabled"] and token:
-        env.update(TELEGRAM_BOT_TOKEN=token, TELEGRAM_ALLOWED_USERS=tg["users"])
+        # the home channel is the user's own chat: without one Hermes greets them with an English "/sethome" notice
+        env.update(TELEGRAM_BOT_TOKEN=token, TELEGRAM_ALLOWED_USERS=tg["users"],
+                   TELEGRAM_HOME_CHANNEL=tg["users"].split(",")[0])
     if wa["enabled"]:
         env.update(WHATSAPP_ENABLED="true", WHATSAPP_MODE=wa["mode"], WHATSAPP_ALLOWED_USERS=wa["number"],
                    WHATSAPP_DM_POLICY="allowlist", WHATSAPP_GROUP_POLICY="disabled")
@@ -537,6 +623,13 @@ def _hermes_state():
             "updated": d.get("updated_at")}
 
 
+def _only_on(h, s):
+    """Hermes keeps platform entries from earlier runs in gateway_state.json: show only the switched-on ones."""
+    if h.get("platforms"):
+        h["platforms"] = {k: v for k, v in h["platforms"].items() if (s.get(k) or {}).get("enabled")}
+    return h
+
+
 def status():
     s = settings()
     p = _proc()
@@ -553,7 +646,7 @@ def status():
         "pid": p.pid if p else None,
         "since": st.get("started"),
         "restart_needed": bool(p) and st.get("hash") != _settings_hash(s),
-        "hermes": _hermes_state() if p else {},
+        "hermes": _only_on(_hermes_state(), s) if p else {},
         "problems": _checks(s),
         "pairing": pair_status(svg=False),
         "tools": tools,

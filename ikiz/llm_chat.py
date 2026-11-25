@@ -421,8 +421,8 @@ def local_view(messages, system="", cid=None, vision=True):
         author = m.get("author") or ("local" if m["role"] == "assistant" else "user")
         if author == "local":
             role, text = "assistant", m["content"]
-        elif author == "claude":
-            role, text = "user", f"[Claude]: {m['content']}"
+        elif author in ("claude", "codex"):
+            role, text = "user", f"[{'Codex' if author == 'codex' else 'Claude'}]: {m['content']}"
         else:
             role, text = "user", m["content"]
         imgs = m.get("images") if cid and role == "user" else None
@@ -450,13 +450,43 @@ CONSULT_TOOL = [{
                        "required": ["question"]},
     },
 }]
-MAX_CONSULTS = 2  # rounds in which the model may call ask_claude
+CONSULTANTS = {"claude": ("Claude", "Claude'a", "ask_claude"), "codex": ("Codex", "Codex'e", "ask_codex")}
+
+
+def consult_tool(who="claude"):
+    """The consult tool for a chat's consultant (settings.consultant: claude | codex)."""
+    name, dative, tool = CONSULTANTS.get(who) or CONSULTANTS["claude"]
+    strong = "daha güçlü bir bulut modeli" if who != "codex" else "OpenAI'ın güçlü bir bulut modeli"
+    return [{"type": "function", "function": {
+        "name": tool,
+        "description": (f"{dative} ({strong}) soru sor. Yalnızca gerçekten emin olmadığında, güncel ya da uzmanlık "
+                        f"gerektiren bilgi lazım olduğunda veya kullanıcı {dative} sormanı istediğinde kullan. Soruyu "
+                        "bağlamıyla birlikte tek başına anlaşılır yaz."),
+        "parameters": {"type": "object",
+                       "properties": {"question": {"type": "string", "description": f"{dative} sorulacak soru"}},
+                       "required": ["question"]}}}]
+
+
+def _consultant_of(tool_name):
+    return next((k for k, v in CONSULTANTS.items() if v[2] == tool_name), "claude")
+
+
+async def _ask_consultant(who, prompt, settings=None, system=None):
+    from . import llm_codex
+    mod, _label = llm_codex.consultant(who)
+    kw = {} if system is None else {"system": system}
+    if who == "codex":
+        return await mod.ask(prompt, **kw)
+    return await mod.ask(prompt, model=(settings or {}).get("claude_model") or "sonnet", **kw)
+
+
+MAX_CONSULTS = 2  # rounds in which the model may call ask_claude / ask_codex
 MAX_MEMORY_ROUNDS = 3  # extra tool rounds when the shared memory's tools are on (search, then write...)
 MAX_CLAUDE_CALLS = 3  # Claude questions per answer at most (quota)
 
 
 def _save_settings(conv, settings):
-    keep = ("thinking", "budget", "system", "sampling", "max_tokens", "consult", "claude_model")
+    keep = ("thinking", "budget", "system", "sampling", "max_tokens", "consult", "claude_model", "consultant")
     conv["settings"] = {k: v for k, v in settings.items() if k in keep}
 
 
@@ -528,7 +558,8 @@ async def send(cid, content, target, settings=None, images=None):
             calls, part = None, ""
             tools = []
             if rnd < rounds:
-                tools = ((CONSULT_TOOL if consult else []) + (hafiza.TOOLS if memory else [])
+                tools = ((consult_tool(settings.get("consultant") or "claude") if consult else [])
+                         + (hafiza.TOOLS if memory else [])
                          + (okuma.TOOLS if reading else []))
             async for ev in complete(msgs, target.get("pc"), target.get("port"), model, settings,
                                      tools=tools or None, conv=_conv(cid)):
@@ -538,7 +569,8 @@ async def send(cid, content, target, settings=None, images=None):
                     reply["content"] += ev["d"]
                     part += ev["d"]
                 elif ev["t"] == "tool_calls":
-                    calls = [x for x in ev["calls"] if x["name"] == "ask_claude" or x["name"] in hafiza.TOOL_OPS
+                    calls = [x for x in ev["calls"] if x["name"] in ("ask_claude", "ask_codex")
+                             or x["name"] in hafiza.TOOL_OPS
                              or x["name"] in okuma.TOOL_NAMES]
                     continue
                 elif ev["t"] == "done":
@@ -596,25 +628,27 @@ async def send(cid, content, target, settings=None, images=None):
                     q = json.loads(x["arguments"] or "{}").get("question") or x["arguments"]
                 except ValueError:
                     q = x["arguments"]
-                entry = {"question": q}
+                who = _consultant_of(x["name"])
+                label, dative, _ = CONSULTANTS[who]
+                entry = {"question": q, "by": who}
                 if asked >= MAX_CLAUDE_CALLS:
-                    entry["error"] = f"bu cevapta en çok {MAX_CLAUDE_CALLS} kez Claude'a sorulabilir"
+                    entry["error"] = f"bu cevapta en çok {MAX_CLAUDE_CALLS} kez {dative} sorulabilir"
                     reply.setdefault("consults", []).append(entry)
                     msgs.append({"role": "tool", "tool_call_id": x["id"] or f"call{i}", "content": entry["error"]})
                     continue
                 asked += 1
-                yield {"t": "consult", "q": q}
+                yield {"t": "consult", "q": q, "by": who}
                 try:
                     ctx = llm_claude.transcript(conv["messages"][-8:], reply["model_name"])
-                    ans = await llm_claude.ask(f"Sohbetin son kısmı:\n\n{ctx}\n\n---\nYerel modelin sana sorusu:\n{q}",
-                                               model=settings.get("claude_model") or "sonnet")
+                    ans = await _ask_consultant(who, f"Sohbetin son kısmı:\n\n{ctx}\n\n---\nYerel modelin sana "
+                                                     f"sorusu:\n{q}", settings)
                     entry.update(answer=ans["text"], model=ans["model"], cost_usd=ans["cost_usd"], seconds=ans["seconds"])
                 except (OSError, RuntimeError, asyncio.TimeoutError) as e:
                     entry["error"] = str(e)
                 yield {"t": "claude", **entry}
                 reply.setdefault("consults", []).append(entry)
                 msgs.append({"role": "tool", "tool_call_id": x["id"] or f"call{i}",
-                             "content": entry.get("answer") or f"Claude'a ulaşılamadı: {entry.get('error')}"})
+                             "content": entry.get("answer") or f"{dative} ulaşılamadı: {entry.get('error')}"})
             for ref in images:  # OpenAI-style image part (llama-server with an mmproj reads it)
                 try:
                     img = await okuma.call("eposta_ek_gorsel", {"ref": ref}, src)
@@ -640,9 +674,10 @@ async def send(cid, content, target, settings=None, images=None):
         _append(cid, reply)
 
 
-async def ask_claude_in_chat(cid, question, claude_model="sonnet"):
-    """The user asks Claude inside a local-model chat: Claude sees the conversation and answers. The answer is
-    saved as a message by "claude" (from then on the local model sees it as "[Claude]: ...")."""
+async def ask_claude_in_chat(cid, question, claude_model="sonnet", who="claude"):
+    """The user asks Claude (or Codex: who="codex") inside a local-model chat: it sees the conversation and answers.
+    The answer is saved as a message by "claude"/"codex" (the local model then sees it as "[Claude]: ...")."""
+    who = who if who in CONSULTANTS else "claude"
     from . import llm_claude
     before = []
 
@@ -650,18 +685,18 @@ async def ask_claude_in_chat(cid, question, claude_model="sonnet"):
         before.extend(conv["messages"])
         if question:
             conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "content": question,
-                                     "to": "claude", "ts": time.time()})
+                                     "to": who, "ts": time.time()})
             if conv["title"] == "Yeni sohbet":
                 conv["title"] = _title_from(question)
     conv = _mutate(cid, add_question)
-    msg = {"id": _new_id(), "role": "assistant", "author": "claude", "content": "", "ts": time.time()}
-    yield {"t": "start", "id": msg["id"], "title": conv["title"], "author": "claude"}
+    msg = {"id": _new_id(), "role": "assistant", "author": who, "content": "", "ts": time.time()}
+    yield {"t": "start", "id": msg["id"], "title": conv["title"], "author": who}
     try:
         ctx = llm_claude.transcript(before)
         ask = question or "Bu sohbet hakkında ne düşünüyorsun? Yerel modelin cevaplarında hata ya da eksik var mı?"
         prompt = (f"Kullanıcının yerel bir dil modeliyle sohbeti:\n\n{ctx or '(henüz mesaj yok)'}\n\n---\n"
                   f"Kullanıcı şimdi sana soruyor:\n{ask}")
-        ans = await llm_claude.ask(prompt, model=claude_model or "sonnet")
+        ans = await _ask_consultant(who, prompt, {"claude_model": claude_model})
         msg.update(content=ans["text"], claude_model=ans["model"], cost_usd=ans["cost_usd"], seconds=ans["seconds"])
         yield {"t": "c", "d": ans["text"]}
         yield {"t": "done", "stats": {"seconds": ans["seconds"], "cost_usd": ans["cost_usd"], "model": ans["model"]}}
@@ -678,6 +713,10 @@ async def ask_claude_in_chat(cid, question, claude_model="sonnet"):
 DEBATE_LOCAL = ("Sen {name} adlı yerel bir dil modelisin ve Claude ile bir tartışma/sohbet yapıyorsun; kullanıcı "
                 "izliyor. Konu: {topic}\n{role}Kısa yaz (en fazla ~150 kelime), karşı tarafın son mesajına doğrudan "
                 "cevap ver, kendi görüşünü savun ama haklı noktaları kabul et. Konu hangi dildeyse o dilde yaz.")
+DEBATE_CODEX = ("Sen OpenAI'ın Codex'isin. Kullanıcının bilgisayarında çalışan yerel bir dil modeliyle ({name}) bir "
+                "tartışma/sohbet yapıyorsun; kullanıcı izliyor. Konu: {topic}\n{role}Kısa yaz (en fazla ~150 "
+                "kelime), karşı tarafın son mesajına doğrudan cevap ver; yanlışları kibarca düzelt, haklı noktaları "
+                "kabul et. Araç kullanma. Konu hangi dildeyse o dilde yaz. Yalnızca kendi mesajını yaz.")
 DEBATE_CLAUDE = ("Sen Claude'sun. Kullanıcının bilgisayarında çalışan yerel bir dil modeliyle ({name}) bir "
                  "tartışma/sohbet yapıyorsun; kullanıcı izliyor. Konu: {topic}\n{role}Kısa yaz (en fazla ~150 "
                  "kelime), karşı tarafın son mesajına doğrudan cevap ver; yanlışları kibarca düzelt, haklı noktaları "
@@ -685,7 +724,7 @@ DEBATE_CLAUDE = ("Sen Claude'sun. Kullanıcının bilgisayarında çalışan yer
 
 
 async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonnet", local_role="", claude_role="",
-                 settings=None):
+                 settings=None, who="claude"):
     """Claude and a local model talk in turns about `topic` while the user watches. One round = one message from
     each. Every message is saved as soon as it is complete; stopping (client disconnect) keeps what was said."""
     from . import llm_claude
@@ -697,20 +736,25 @@ async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonn
     model = _model_of(model_id)
     name = (model or {}).get("name") or model_id or "yerel model"
     rounds = max(1, min(int(rounds or 3), 10))
-    starter = "yerel model" if first == "local" else "Claude"
+    who = who if who in CONSULTANTS else "claude"
+    other = CONSULTANTS[who][0]
+    starter = "yerel model" if first == "local" else other
 
     def add_topic(conv):
         conv["messages"].append({"id": _new_id(), "role": "user", "author": "user", "ts": time.time(), "debate": True,
                                  "content": f"Tartışma konusu: {topic}\n({rounds} tur, {starter} başlıyor)"})
         if conv["title"] == "Yeni sohbet":
             conv["title"] = ("Tartışma: " + re.sub(r"\s+", " ", topic).strip())[:70]
-        conv["debate"] = {"topic": topic, "rounds": rounds, "first": first, "claude_model": claude_model,
+        conv["debate"] = {"topic": topic, "rounds": rounds, "first": first, "claude_model": claude_model, "who": who,
                           "local_role": local_role, "claude_role": claude_role}
     conv = _mutate(cid, add_topic)
     yield {"t": "start", "title": conv["title"]}
     order = ["local", "claude"] if first == "local" else ["claude", "local"]
     local_sys = DEBATE_LOCAL.format(name=name, topic=topic, role=f"Rolün: {local_role}\n" if local_role else "")
-    claude_sys = DEBATE_CLAUDE.format(name=name, topic=topic, role=f"Rolün: {claude_role}\n" if claude_role else "")
+    if who == "codex":
+        local_sys = local_sys.replace("Claude ile", "Codex ile")
+    claude_sys = (DEBATE_CODEX if who == "codex" else DEBATE_CLAUDE).format(
+        name=name, topic=topic, role=f"Rolün: {claude_role}\n" if claude_role else "")
     said = []  # this debate's messages so far (the file may also get other changes meanwhile)
 
     def keep(m):
@@ -750,14 +794,14 @@ async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonn
                     return
                 keep(msg)
             else:
-                msg = {"id": _new_id(), "role": "assistant", "author": "claude", "content": "", "ts": time.time(),
+                msg = {"id": _new_id(), "role": "assistant", "author": who, "content": "", "ts": time.time(),
                        "round": rnd + 1}
-                yield {"t": "turn", "who": "claude", "round": rnd + 1, "id": msg["id"], "name": "Claude"}
+                yield {"t": "turn", "who": "claude", "by": who, "round": rnd + 1, "id": msg["id"], "name": other}
                 text = llm_claude.transcript(said, name)
                 prompt = (f"Konuşma şu ana kadar:\n\n{text}\n\n---\nŞimdi sıra sende (tur {rnd + 1}/{rounds})."
                           if said else f"Tartışmayı sen başlat. Konu: {topic}")
                 try:
-                    ans = await llm_claude.ask(prompt, system=claude_sys, model=claude_model or "sonnet")
+                    ans = await _ask_consultant(who, prompt, {"claude_model": claude_model}, system=claude_sys)
                 except (asyncio.CancelledError, GeneratorExit):
                     raise
                 except Exception as e:

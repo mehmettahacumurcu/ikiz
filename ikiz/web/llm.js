@@ -692,6 +692,8 @@ function llmMountChat() {
             <label class="inline small">Düşünme bütçesi <input id="lc-budget" type="number" min="0" style="width:90px" placeholder="seviyeye göre"></label></div>
           <div class="row"><label class="inline small" title="Açıkken yerel modele ask_claude aracı verilir; emin olmadığında Claude'a kendisi danışır (tur başına en çok 2)">Claude'a danışma
               <select id="lc-consult"><option value="off">Kapalı</option><option value="auto">Model gerekince sorar</option></select></label>
+            <label class="inline small" title="Yerel modelin danıştığı, '… sor' düğmesinin ve tartışmanın karşı tarafı">Danışılan
+              <select id="lc-who"><option value="claude">Claude</option><option value="codex">Codex</option></select></label>
             <label class="inline small">Claude modeli <select id="lc-cmodel"></select></label></div>
         </details>
         <div id="lc-att" class="llm-att" hidden></div>
@@ -734,7 +736,8 @@ function llmMountChat() {
   $("#lc-ctx").onchange = llmChangeCtx;
   $("#lc-claude").onclick = llmAskClaude;
   $("#lc-debate").onclick = llmDebateForm;
-  for (const id of ["lc-sys", "lc-temp", "lc-max", "lc-budget", "lc-consult", "lc-cmodel"]) $(`#${id}`).onchange = llmSaveSettings;
+  for (const id of ["lc-sys", "lc-temp", "lc-max", "lc-budget", "lc-consult", "lc-cmodel", "lc-who"]) $(`#${id}`).onchange = llmSaveSettings;
+  $("#lc-who").addEventListener("change", llmWhoLabels);
   llmLoadChats().then(llmRenderList);
   llmLoadClaude();
   if (L.cur) llmRenderConv(); else llmRenderEmpty();
@@ -907,13 +910,15 @@ function llmFillSettings(s) {
   $("#lc-max").value = s.max_tokens || "";
   $("#lc-budget").value = s.budget ?? "";
   $("#lc-consult").value = s.consult || "off";
+  $("#lc-who").value = s.consultant === "codex" ? "codex" : "claude";
+  llmWhoLabels();
   llmFillClaudeModels($("#lc-cmodel"), s.claude_model);
 }
 
 function llmSettings() {
   const num = (id) => ($(`#${id}`).value === "" ? null : +$(`#${id}`).value);
   const s = { thinking: $("#lc-think").value || null, system: $("#lc-sys").value.trim(), max_tokens: num("lc-max"), budget: num("lc-budget"),
-    consult: $("#lc-consult").value, claude_model: $("#lc-cmodel").value || "sonnet" };
+    consult: $("#lc-consult").value, claude_model: $("#lc-cmodel").value || "sonnet", consultant: $("#lc-who")?.value || "claude" };
   if (num("lc-temp") != null) s.sampling = { temperature: num("lc-temp") };
   return s;
 }
@@ -921,6 +926,23 @@ function llmSettings() {
 async function llmSaveSettings() {
   if (!L.cur) return;
   try { await api(mach(L.curPc), `/api/llm/chats/${L.cur.id}`, { method: "PATCH", json: { settings: llmSettings() } }); } catch { /* saved with the next message anyway */ }
+}
+
+/* Codex (pinned Codex CLI on the PC serving this panel, the user's own sign-in) */
+const llmWho = () => ($("#lc-who")?.value === "codex" ? "codex" : "claude");
+const WHO = { claude: { name: "Claude", dat: "Claude'a" }, codex: { name: "Codex", dat: "Codex'e" } };
+async function llmLoadCodex() {
+  if (L.codex && Date.now() - L.codex.at < 60000) return L.codex;
+  try { L.codex = { ...(await api(llmSelf(), "/api/llm/codex", { timeout: 15000 })), at: Date.now() }; }
+  catch (e) { L.codex = { available: false, reason: e.status === 404 ? "Bu ikiz sürümü Codex'i bilmiyor (güncelle)" : e.message, at: Date.now() }; }
+  return L.codex;
+}
+async function llmLoadConsultant(who) { return who === "codex" ? llmLoadCodex() : llmLoadClaude(); }
+function llmWhoLabels() {
+  const w = WHO[llmWho()], b = $("#lc-claude");
+  if (b) { b.textContent = `${w.dat} sor`; b.title = `Yazdığını (boşsa sohbetin tamamını) ${w.dat} sorar; sohbeti görür, cevabı buraya eklenir`; }
+  const d = $("#lc-debate");
+  if (d) { d.textContent = `${w.name} ile tartışma`; d.title = `Yerel model ile ${w.name} bir konuda karşılıklı konuşur, sen izlersin`; }
 }
 
 /* Claude (headless Claude Code on the PC serving this panel) */
@@ -950,7 +972,7 @@ function llmRenderConv() {
     catch (e) { toast("Sohbet", e.message, "error"); }
   };
   llmFillSettings(c.settings || {});
-  const lastLocal = [...c.messages].reverse().find((m) => m.author !== "claude" && m.role === "assistant");
+  const lastLocal = [...c.messages].reverse().find((m) => !["claude", "codex"].includes(m.author) && m.role === "assistant");
   $("#lc-log").firstElementChild.innerHTML = c.messages.map((m) => llmMsgHtml(m, m === lastLocal && m === c.messages[c.messages.length - 1] && !c.debate)).join("")
     || `<div class="pj-hint empty">Boş sohbet</div>`;
   llmBindMsgActs();
@@ -1029,11 +1051,11 @@ function llmConsultHtml(c) {
 }
 
 function llmMsgHtml(m, last) {
-  if (m.author === "claude") {
+  if (m.author === "claude" || m.author === "codex") {
     const meta = [m.claude_model && esc(m.claude_model), m.seconds && `${m.seconds} sn`, m.round && `tur ${m.round}`,
       m.stopped && "durduruldu"].filter(Boolean).join(" · ") + llmCost(m.cost_usd);
     return `<div class="llm-msg claude" data-id="${esc(m.id)}">
-      <div class="llm-who">Claude${m.via === "mcp" ? " · MCP aracından yerel modele" : ""}</div>
+      <div class="llm-who">${m.author === "codex" ? "Codex" : "Claude"}${m.via === "mcp" ? " · MCP aracından yerel modele" : ""}</div>
       <div class="msg asst md">${md(m.content || "")}</div>
       ${m.error ? `<div class="msg err">${esc(m.error)}</div>` : ""}
       <div class="llm-meta faint small">${meta}<span class="spacer"></span><button class="ghost sm" data-ma="copy">Kopyala</button></div></div>`;
@@ -1042,7 +1064,7 @@ function llmMsgHtml(m, last) {
     if (m.debate) return `<div class="llm-topic" data-id="${esc(m.id)}">${esc(m.content)}</div>`;
     const imgs = (m.images || []).map((im) => `<img class="llm-img" data-chatimg="${esc(im.file)}" alt="${esc(im.name || "")}" title="${esc(im.name || "")}">`).join("")
       + (m._imgs || []).map((d) => `<img class="llm-img" src="${d}" alt="">`).join("");
-    return `<div class="msg user" data-id="${esc(m.id)}">${m.to === "claude" ? `<div class="llm-to">→ Claude</div>` : ""}${imgs ? `<div class="llm-imgs">${imgs}</div>` : ""}${esc(m.content)}</div>`;
+    return `<div class="msg user" data-id="${esc(m.id)}">${m.to === "claude" || m.to === "codex" ? `<div class="llm-to">→ ${m.to === "codex" ? "Codex" : "Claude"}</div>` : ""}${imgs ? `<div class="llm-imgs">${imgs}</div>` : ""}${esc(m.content)}</div>`;
   }
   const st = m.stats || {};
   const meta = [m.model_name && esc(m.model_name), m.pc && esc(m.pc), st.tps && `${st.tps} t/s`, st.tokens && `${st.tokens} token`,
@@ -1094,11 +1116,12 @@ async function llmStream(store, path, body, onEvent) {
 // a message being written: local model (reasoning + consults + content) or Claude
 function llmLive(author, who) {
   const el = document.createElement("div");
-  el.className = `llm-msg ${author === "claude" ? "claude" : ""}`;
-  el.innerHTML = `${who ? `<div class="llm-who ${author === "claude" ? "" : "local"}">${esc(who)}</div>` : ""}
+  const cloud = author === "claude" || author === "codex";
+  el.className = `llm-msg ${cloud ? "claude" : ""}`;
+  el.innerHTML = `${who ? `<div class="llm-who ${cloud ? "" : "local"}">${esc(who)}</div>` : ""}
     <details class="llm-think" open hidden><summary>Düşünüyor…</summary><div class="llm-think-t"></div></details>
     <div class="llm-consults"></div>
-    <div class="msg asst md"><span class="faint">${author === "claude" ? "Claude yazıyor…" : "…"}</span></div><div class="llm-meta faint small"></div>`;
+    <div class="msg asst md"><span class="faint">${cloud ? `${author === "codex" ? "Codex" : "Claude"} yazıyor…` : "…"}</span></div><div class="llm-meta faint small"></div>`;
   const root = $("#lc-log").firstElementChild;
   $(".pj-hint", root)?.remove();
   root.append(el);
@@ -1198,19 +1221,20 @@ async function llmSend(regen = false) {
 // the user asks Claude in this chat (Claude sees the conversation); no local model needed
 async function llmAskClaude() {
   if (L.stream) return;
-  const c = await llmLoadClaude();
-  if (!c.available) return toast("Claude", c.reason || "Claude Code bu PC'de kullanılamıyor", "error");
+  const who = llmWho(), w = WHO[who];
+  const c = await llmLoadConsultant(who);
+  if (!c.available) return toast(w.name, c.reason || `${w.name} bu PC'de kullanılamıyor`, "error");
   const q = $("#lc-in").value.trim();
-  if (!q && !L.cur?.messages?.length) return toast("Claude", "Claude'a sormak için bir şey yaz", "warn");
+  if (!q && !L.cur?.messages?.length) return toast(w.name, `${w.dat} sormak için bir şey yaz`, "warn");
   let store;
   try { store = await llmEnsureConv(); } catch (e) { return toast("Sohbet", e.message, "error"); }
-  if (q) { L.cur.messages.push({ id: "tmp", role: "user", content: q, to: "claude" }); $("#lc-in").value = ""; llmRenderConv(); }
-  const live = llmLive("claude", "Claude");
+  if (q) { L.cur.messages.push({ id: "tmp", role: "user", content: q, to: who }); $("#lc-in").value = ""; llmRenderConv(); }
+  const live = llmLive(who, w.name);
   L.stream = new AbortController();
   llmBusy(true);
   let err = null;
   try {
-    await llmStream(store, `/api/llm/chats/${L.cur.id}/claude`, { question: q, claude_model: $("#lc-cmodel").value },
+    await llmStream(store, `/api/llm/chats/${L.cur.id}/claude`, { question: q, claude_model: $("#lc-cmodel").value, who },
       (ev) => { if (ev.t === "error") err = ev.error; else if (ev.t !== "start") live.event(ev); });
   } catch (e) { if (e.name !== "AbortError") err = e.message; }
   await llmFinish(store, err);
@@ -1221,23 +1245,24 @@ async function llmDebateForm() {
   if (L.stream) return toast("Tartışma", "Önce süren cevabı bitir ya da durdur", "warn");
   L.cur = null; L.curPc = null;
   llmRenderList();
-  const c = await llmLoadClaude();
+  const who = llmWho(), w = WHO[who];
+  const c = await llmLoadConsultant(who);
   const t = llmTargetInfo();
-  $("#lc-head").innerHTML = `<div class="ctitle">Claude ile tartışma</div>`;
+  $("#lc-head").innerHTML = `<div class="ctitle">${w.name} ile tartışma <span class="faint small">(karşı taraf: sohbet ayarlarındaki "Danışılan")</span></div>`;
   $("#lc-log").firstElementChild.innerHTML = `<div class="llm-debate-form card">
     ${!t?.healthy ? `<div class="banner"><span>Önce Modeller sekmesinden bir yerel model başlat (şu an ${t ? "yükleniyor" : "çalışan model yok"}).</span></div>` : ""}
-    ${!c.available ? `<div class="banner err"><span>${esc(c.reason || "Claude Code bu PC'de kullanılamıyor")}</span></div>` : ""}
+    ${!c.available ? `<div class="banner err"><span>${esc(c.reason || `${w.name} bu PC'de kullanılamıyor`)}</span></div>` : ""}
     <label class="small">Konu<textarea id="db-topic" rows="3" placeholder="Örn. Yapay zekâ insanların işlerini elinden alacak mı?"></textarea></label>
     <div class="row">
       <label class="inline small">Tur <select id="db-rounds">${[1, 2, 3, 4, 5, 6, 8, 10].map((n) => `<option ${n === 3 ? "selected" : ""}>${n}</option>`).join("")}</select></label>
-      <label class="inline small">Başlayan <select id="db-first"><option value="local">${esc(t?.model_name || "Yerel model")}</option><option value="claude">Claude</option></select></label>
-      <label class="inline small">Claude modeli <select id="db-cmodel"></select></label>
+      <label class="inline small">Başlayan <select id="db-first"><option value="local">${esc(t?.model_name || "Yerel model")}</option><option value="claude">${w.name}</option></select></label>
+      <label class="inline small" ${who === "codex" ? "hidden" : ""}>Claude modeli <select id="db-cmodel"></select></label>
     </div>
     <div class="row">
       <label class="inline small" style="flex:1">Yerel modelin rolü <input id="db-lrole" placeholder="(isteğe bağlı) örn. karşı çık" style="flex:1"></label>
-      <label class="inline small" style="flex:1">Claude'un rolü <input id="db-crole" placeholder="(isteğe bağlı) örn. savun" style="flex:1"></label>
+      <label class="inline small" style="flex:1">${w.name}'${who === "codex" ? "in" : "un"} rolü <input id="db-crole" placeholder="(isteğe bağlı) örn. savun" style="flex:1"></label>
     </div>
-    <div class="faint small">Bir tur = iki tarafın birer mesajı. Her Claude mesajı Claude kotandan harcar. Durdur ile istediğin an kesebilirsin; söylenenler kaydedilir.</div>
+    <div class="faint small">Bir tur = iki tarafın birer mesajı. Her ${w.name} mesajı ${w.name} kotandan harcar. Durdur ile istediğin an kesebilirsin; söylenenler kaydedilir.</div>
     <div class="row"><span class="spacer"></span><button class="primary" id="db-go" ${!t?.healthy || !c.available ? "disabled" : ""}>Tartışmayı başlat</button></div>
   </div>`;
   llmFillClaudeModels($("#db-cmodel"), "sonnet");
@@ -1250,7 +1275,7 @@ async function llmDebate() {
   const topic = $("#db-topic").value.trim();
   if (!topic) return toast("Tartışma", "Konu yaz", "warn");
   if (!t?.healthy) return toast("Tartışma", "Yerel model hazır değil", "warn");
-  const body = { topic, rounds: +$("#db-rounds").value, first: $("#db-first").value, claude_model: $("#db-cmodel").value,
+  const body = { topic, rounds: +$("#db-rounds").value, first: $("#db-first").value, claude_model: $("#db-cmodel").value, who: llmWho(),
     local_role: $("#db-lrole").value.trim(), claude_role: $("#db-crole").value.trim(),
     target: { pc: t.pc, port: t.port, model_id: t.model_id }, settings: { thinking: $("#lc-think").value || null } };
   let store;
@@ -1263,7 +1288,7 @@ async function llmDebate() {
   try {
     await llmStream(store, `/api/llm/chats/${L.cur.id}/debate`, body, (ev) => {
       if (ev.t === "error") err = ev.error;
-      else if (ev.t === "turn") live = llmLive(ev.who, `${ev.name} · tur ${ev.round}`);
+      else if (ev.t === "turn") live = llmLive(ev.by || ev.who, `${ev.name} · tur ${ev.round}`);
       else if (ev.t === "end") toast("Tartışma bitti", ev.cost_usd ? `Claude: ~$${ev.cost_usd} (tahmini API fiyatı)` : "", "success");
       else if (ev.t !== "start" && live) live.event(ev);
     });

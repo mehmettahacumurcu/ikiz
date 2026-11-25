@@ -1,0 +1,90 @@
+"""Unit tests of asking Codex (ikiz/llm_codex.py) and of choosing Claude or Codex in chats (ikiz/llm_chat.py).
+The Codex CLI is replaced by a fake process: nothing here talks to OpenAI.
+
+    python -m unittest tests.test_codex        (from the repository root, with ikiz's venv)
+"""
+import asyncio
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+_TMP = Path(tempfile.mkdtemp(prefix="ikiz-codex-test-"))
+os.environ["IKIZ_CONFIG"] = str(_TMP / "config.json")  # a throwaway config, never the PC's own
+os.environ["IKIZ_LOG_DIR"] = str(_TMP / "logs")
+os.environ["IKIZ_LLM_CHATS"] = str(_TMP / "chats")
+os.environ["CODEX_HOME"] = str(_TMP / "codex-home")  # never the user's real login folder
+
+from ikiz import llm_chat, llm_codex  # noqa: E402
+
+
+class FakeProc:
+    seen = {}
+
+    def __init__(self, argv, **kw):
+        FakeProc.seen = {"argv": argv, "cwd": kw.get("cwd")}
+        self.argv, self.returncode, self.pid = argv, 0, 1
+
+    def communicate(self, data):
+        FakeProc.seen["stdin"] = data.decode("utf-8")
+        out = Path(self.argv[self.argv.index("--output-last-message") + 1])
+        out.write_text("Codex cevabı: 42", encoding="utf-8")
+        return b"", b""
+
+
+class Codex(unittest.TestCase):
+    def setUp(self):
+        self.exe = _TMP / "codex.exe"
+        self.exe.write_bytes(b"")
+        self._orig = (llm_codex.exe, llm_codex.subprocess.Popen)
+        llm_codex.exe = lambda: self.exe
+        llm_codex.subprocess.Popen = FakeProc
+
+    def tearDown(self):
+        llm_codex.exe, llm_codex.subprocess.Popen = self._orig
+
+    def test_not_logged_in(self):
+        ok, why = llm_codex.available()
+        self.assertFalse(ok)
+        self.assertEqual(why, llm_codex.NOT_LOGGED_IN)
+        with self.assertRaises(PermissionError):
+            asyncio.run(llm_codex.ask("soru"))
+
+    def test_ask_read_only(self):
+        home = _TMP / "codex-home"
+        home.mkdir(exist_ok=True)
+        (home / "auth.json").write_text("{}")  # only its existence is checked
+        try:
+            r = asyncio.run(llm_codex.ask("Hangi sayı?", system="Kısa cevap ver."))
+        finally:
+            (home / "auth.json").unlink()
+        self.assertEqual(r["text"], "Codex cevabı: 42")
+        argv = FakeProc.seen["argv"]
+        self.assertEqual(argv[1], "exec")
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
+        for flag in ("--ephemeral", "--skip-git-repo-check"):
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[-1], "-")  # the prompt comes on stdin, never on the command line
+        self.assertNotIn("Hangi sayı?", " ".join(argv))
+        self.assertIn("Kısa cevap ver.", FakeProc.seen["stdin"])
+        self.assertIn("Hangi sayı?", FakeProc.seen["stdin"])
+        self.assertFalse(any(llm_codex.WORK_DIR.glob("cevap-*")))  # the answer file is removed
+
+
+class ChatConsultant(unittest.TestCase):
+    def test_tool_and_labels(self):
+        self.assertEqual(llm_chat.consult_tool("codex")[0]["function"]["name"], "ask_codex")
+        self.assertEqual(llm_chat.consult_tool("claude")[0]["function"]["name"], "ask_claude")
+        self.assertEqual(llm_chat._consultant_of("ask_codex"), "codex")
+        view = llm_chat.local_view([{"role": "user", "author": "user", "content": "soru"},
+                                    {"role": "assistant", "author": "codex", "content": "cevap"}])
+        self.assertIn("[Codex]: cevap", view[0]["content"])
+
+    def test_setting_kept(self):
+        conv = {}
+        llm_chat._save_settings(conv, {"consultant": "codex", "other": 1})
+        self.assertEqual(conv["settings"], {"consultant": "codex"})
+
+
+if __name__ == "__main__":
+    unittest.main()

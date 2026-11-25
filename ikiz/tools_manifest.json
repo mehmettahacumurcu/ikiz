@@ -53,6 +53,7 @@
       "zip": [{"url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip",
                "size": 41166246, "sha256": "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7"}]
     },
+    "codex": {"name": "Codex CLI (OpenAI)", "kind": "addon", "version": "0.172.0", "needs": ["node"], "check": "node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe", "npm_lock": "codex", "note": "Yerel modellerin Codex'e danışması (ask_codex) için. Giriş kullanıcının: Codex masaüstü uygulamasındaki ya da `codex login` oturumu kullanılır. ikiz yalnızca salt okunur, kayıtsız `codex exec` çalıştırır."},
     "pi": {
       "name": "pi", "kind": "harness", "version": "1.5.2", "needs": ["node"],
       "check": "node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js",

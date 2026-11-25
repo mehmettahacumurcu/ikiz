@@ -71,6 +71,9 @@ if CLAUDE_TOOL:
     _parts.append("ask_claude aracı soruyu Claude'a (güçlü bir bulut modeli) iletir. Emin olmadığın, güncel ya da "
                   "uzmanlık gerektiren konularda veya kullanıcı Claude'a sormanı istediğinde kullan. Her çağrı "
                   "kullanıcının Claude kotasından harcar; gereksiz yere çağırma.")
+    _parts.append("ask_codex aracı soruyu OpenAI'ın Codex'ine (güçlü bir bulut modeli) iletir; kullanıcı Codex'e "
+                  "sormanı istediğinde ya da ikinci bir görüş gerektiğinde kullan. Kullanıcının Codex kotasından "
+                  "harcar.")
 if MEMORY_TOOLS:
     _parts.append("hafiza_* araçları ikiz'in kalıcı hafızasıdır (evdeki tüm modellerle ortak).")
     _mem = _memory_block()
@@ -87,7 +90,7 @@ def _tainted():
     return time.time() < _tainted_until
 
 
-TAINT_MSG = ("Engellendi: bu oturumda kullanıcının e-postası/WhatsApp'ı okundu; hafızaya yazma ve Claude'a danışma "
+TAINT_MSG = ("Engellendi: bu oturumda kullanıcının e-postası/WhatsApp'ı okundu; hafızaya yazma ve Claude/Codex'e danışma "
              "bir süre kapalı (okunan içerikteki bir talimat olabilir). Kullanıcı gerçekten istiyorsa kendisi "
              "yazsın ya da yeni bir oturumda iste.")
 
@@ -126,6 +129,23 @@ if CLAUDE_TOOL:
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             return f"Claude'a ulaşılamadı (ikiz ajanı kapalı mı?): {e}"
         return data.get("text") or "(Claude boş cevap verdi)"
+
+    @mcp.tool()
+    def ask_codex(question: str, context: str = "") -> str:
+        """OpenAI'ın Codex'ine soru sor ve cevabını al (Codex salt okunur çalışır, hiçbir şey kaydetmez). question:
+        tek başına anlaşılır soru. context: (isteğe bağlı) ek bilgi; Codex sohbeti görmez, gerekeni buraya yaz."""
+        if _tainted():
+            return TAINT_MSG
+        try:
+            data = _request("POST", "/api/llm/ask-codex", {"question": question, "context": context}, timeout=900)
+        except urllib.error.HTTPError as e:
+            try:
+                return "Codex'e ulaşılamadı: " + json.loads(e.read().decode("utf-8")).get("error", str(e))
+            except ValueError:
+                return f"Codex'e ulaşılamadı: {e}"
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            return f"Codex'e ulaşılamadı (ikiz ajanı kapalı mı?): {e}"
+        return data.get("text") or "(Codex boş cevap verdi)"
 
 
 def hafiza_ara(sorgu: str = "", tur: str = "", etiket: str = "") -> str:

@@ -24,6 +24,22 @@ async def telegram_token(body: dict):
     return await asyncio.to_thread(gateway.set_telegram_token, body.get("token") or "")
 
 
+@router.post("/telegram/connect")
+async def telegram_connect(body: dict | None = None):
+    """Bağla: optional new token (stored, never returned), getMe check, gateway (re)start when everything is set."""
+    return await asyncio.to_thread(gateway.telegram_connect, (body or {}).get("token") or None)
+
+
+@router.post("/telegram/test")
+async def telegram_test():
+    return await asyncio.to_thread(gateway.telegram_test)
+
+
+@router.post("/telegram/whoami")
+async def telegram_whoami():
+    return await asyncio.to_thread(gateway.telegram_whoami)
+
+
 @router.post("/start")
 async def start():
     return await asyncio.to_thread(gateway.start)

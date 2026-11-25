@@ -119,14 +119,19 @@ function gwForm(st) {
       Öneri: PC2'nin RAM'i dar (Unreal açıkken ~16 GB boş), modeli PC1'de çalıştır: <b>Qwen3.6 35B-A3B · PC1 tek · 64k</b> (~150 t/s, araç çağırmada iyi).
       Hermes en az 64k context ister.</p></div>
     <div class="card gw-card"><h4><label><input type="checkbox" id="gw-tg" ${s.telegram.enabled ? "checked" : ""}> Telegram</label></h4>
-      <label class="small">Senin Telegram kullanıcı kimliğin (yalnızca rakam; birden fazlaysa virgülle)
-        <input id="gw-tgu" value="${esc(s.telegram.users)}" placeholder="ör. 123456789" inputmode="numeric" autocomplete="off"></label>
-      <label class="small">Bot token'ı <span id="gw-tok-st"></span>
-        <span class="row"><input id="gw-tok" type="password" autocomplete="new-password" placeholder="BotFather'ın verdiği token" style="flex:1">
-        <button class="sm" id="gw-tok-save">Kaydet</button><button class="sm ghost" id="gw-tok-del" title="Kayıtlı token'ı sil">Sil</button></span></label>
-      <ol class="faint small gw-steps"><li>Telegram'da <b>@BotFather</b>'a <code>/newbot</code> yaz, ad ve kullanıcı adı ver; verdiği token'ı yukarıya yapıştırıp Kaydet'e bas.</li>
-        <li>Kimliğini öğrenmek için <b>@userinfobot</b>'a bir mesaj at; yazdığı sayıyı kimlik alanına gir.</li>
-        <li>Token Windows Kimlik Bilgisi Yöneticisi'nde saklanır; panel ve kayıtlar onu bir daha göstermez.</li></ol></div>
+      <label class="small"><b>1.</b> Bot token'ı <span id="gw-tok-st"></span>
+        <span class="row"><input id="gw-tok" type="password" autocomplete="new-password" placeholder="@BotFather'ın verdiği token'ı yapıştır" style="flex:1">
+        <button class="sm ghost" id="gw-tok-del" title="Kayıtlı token'ı sil">Sil</button></span></label>
+      <label class="small"><b>2.</b> Senin Telegram kullanıcı kimliğin (yalnızca rakam; bot yalnızca bu kimliğe cevap verir)
+        <span class="row"><input id="gw-tgu" value="${esc(s.telegram.users)}" placeholder="ör. 123456789" inputmode="numeric" autocomplete="off" style="flex:1">
+        <button class="sm ghost" id="gw-tg-who" title="Bota bir mesaj at, sonra bas: mesaj atanları listeler (geçit kapalıyken)">Kimliğimi bul</button></span></label>
+      <div id="gw-tg-people" class="small"></div>
+      <div class="row"><b class="small">3.</b><button class="primary sm" id="gw-tg-connect" title="Token'ı saklar, botu Telegram'a sorar, geçidi başlatır">Bağla</button>
+        <button class="sm" id="gw-tg-test" title="Bot sana (yalnızca girdiğin kimliğe) bir test mesajı yollar">Test mesajı gönder</button>
+        <span class="small" id="gw-tg-res"></span></div>
+      <ol class="faint small gw-steps"><li>Telegram'da <b>@BotFather</b>'a <code>/newbot</code> yaz, ad ve kullanıcı adı ver; verdiği token'ı 1'e yapıştır.</li>
+        <li>Kimliğin için <b>@userinfobot</b>'a yaz ya da kendi botuna bir mesaj atıp <i>Kimliğimi bul</i>'a bas.</li>
+        <li><i>Bağla</i>, sonra <i>Test mesajı gönder</i>: bot Telegram'dan sana yazar. Token Windows Kimlik Bilgisi Yöneticisi'nde saklanır; panel ve kayıtlar onu göstermez.</li></ol></div>
     <div class="card gw-card"><h4><label><input type="checkbox" id="gw-wa" ${s.whatsapp.enabled ? "checked" : ""}> WhatsApp</label></h4>
       <label class="small">Mod <select id="gw-wam">
         <option value="self-chat" ${s.whatsapp.mode === "self-chat" ? "selected" : ""}>Kendi numaram: kendime yazarak konuşurum</option>
@@ -150,8 +155,48 @@ function gwForm(st) {
     if (run?.running && list.some((o) => o.x.id === run.model_id)) $("#gw-model").value = run.model_id;
   };
   $("#gw-save").onclick = gwSave;
-  $("#gw-tok-save").onclick = () => gwToken($("#gw-tok").value);
   $("#gw-tok-del").onclick = () => { if (confirm("Kayıtlı Telegram bot token'ı silinsin mi?")) gwToken(""); };
+  $("#gw-tg-connect").onclick = gwTgConnect;
+  $("#gw-tg-test").onclick = gwTgTest;
+  $("#gw-tg-who").onclick = gwTgWho;
+}
+
+const gwTgRes = (html) => { const el = $("#gw-tg-res"); if (el) el.innerHTML = html; };
+
+// Bağla: settings (model, id, switches) are saved first, then the token (if pasted), the getMe check and the start
+async function gwTgConnect() {
+  $("#gw-tg").checked = true;
+  await gwSave();
+  const m = mach(G.pc), token = $("#gw-tok").value.trim();
+  gwTgRes(`<span class="faint">bağlanıyor…</span>`);
+  try {
+    const r = await post(m, "/api/gateway/telegram/connect", token ? { token } : {});
+    $("#gw-tok").value = "";
+    gwTgRes(r.started ? `<span class="ok">@${esc(r.bot.username || "?")} bağlandı, geçit çalışıyor ✓</span>`
+      : `<span class="warntxt">@${esc(r.bot.username || "?")} tanındı; başlamak için: ${esc((r.problems || []).join("; "))}</span>`);
+    await gwLoad();
+  } catch (e) { gwTgRes(`<span class="errtxt">${esc(e.message)}</span>`); }
+}
+
+async function gwTgTest() {
+  gwTgRes(`<span class="faint">gönderiliyor…</span>`);
+  try {
+    const r = await post(mach(G.pc), "/api/gateway/telegram/test", {});
+    gwTgRes(`<span class="ok">Test mesajı gönderildi (${r.sent.length} kişi). Telegram'a bak ✓</span>`);
+  } catch (e) { gwTgRes(`<span class="errtxt">${esc(e.message)}</span>`); }
+}
+
+async function gwTgWho() {
+  const box = $("#gw-tg-people");
+  box.innerHTML = `<span class="faint">aranıyor…</span>`;
+  try {
+    const token = $("#gw-tok").value.trim();
+    if (token) { G.st = await post(mach(G.pc), "/api/gateway/telegram-token", { token }); $("#gw-tok").value = ""; gwDrawSecretState(G.st); }
+    const r = await post(mach(G.pc), "/api/gateway/telegram/whoami", {});
+    box.innerHTML = r.people.length ? `Bota yazanlar: ${r.people.map((p) => `<button class="sm ghost" data-tgid="${esc(p.id)}">${esc(p.name || p.username || p.id)} · ${esc(p.id)}</button>`).join(" ")} <span class="faint">(kendini seç)</span>`
+      : `<span class="faint">Kimse yazmamış: Telegram'da botuna bir mesaj at, sonra tekrar bas.</span>`;
+    $$("[data-tgid]", box).forEach((b) => (b.onclick = () => { $("#gw-tgu").value = b.dataset.tgid; box.innerHTML = ""; }));
+  } catch (e) { box.innerHTML = `<span class="errtxt">${esc(e.message)}</span>`; }
 }
 
 function gwDrawSecretState(st) {

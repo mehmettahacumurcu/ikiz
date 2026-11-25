@@ -254,6 +254,15 @@
      "package-lock.json": "346391bab09f6e264e454d776c4461fc3b112ab1038b76e308b9d2c78d29119d"
     }
    }
+  ],
+  "codex": [
+   {
+    "variant": "@openai/codex 0.172.0",
+    "files": {
+     "node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe": "3f42b12274b353ecb3ec555e6c8d0a43f6c6cb29c3a546179bc12dee4855deb6",
+     "node_modules/@openai/codex/bin/codex.js": "0e0c66f50074965a40cbd12f625b0a35963baf41bbd8c201a93e32fddbe2e073"
+    }
+   }
   ]
  }
 }

@@ -59,7 +59,7 @@ ASK = {
 }
 # run without a prompt: memory notes, notifications, Claude questions, and screen actions inside an app the user
 # already allowed for this session (ekran.py checks that on the target PC)
-ALLOW = {"notify", "ask_claude", "hafiza_yaz", "hafiza_ekle", "ekran_tikla", "ekran_yaz", "ekran_tus",
+ALLOW = {"notify", "ask_claude", "ask_codex", "hafiza_yaz", "hafiza_ekle", "ekran_tikla", "ekran_yaz", "ekran_tus",
          "ekran_kaydir", "ekran_pencere_sec"}
 # refused for a while after mail/messages were read in this session (prompt injection)
 TAINT_GUARDED = {"run_command", "start_job", "write_file", "edit_file", "send_file", "claude_run", "local_llm_ask",

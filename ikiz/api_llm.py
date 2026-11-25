@@ -326,7 +326,8 @@ async def chat_file(cid: str, name: str):
 async def chat_claude(cid: str, body: dict):
     """The user asks Claude inside a local-model chat (Claude sees the conversation)."""
     llm_chat.get(cid)
-    return _ndjson(llm_chat.ask_claude_in_chat(cid, (body.get("question") or "").strip(), body.get("claude_model")))
+    return _ndjson(llm_chat.ask_claude_in_chat(cid, (body.get("question") or "").strip(), body.get("claude_model"),
+                                               body.get("who") or "claude"))
 
 
 @router.post("/chats/{cid}/debate")
@@ -337,7 +338,16 @@ async def chat_debate(cid: str, body: dict):
         raise ValueError("Tartışma konusu boş")
     return _ndjson(llm_chat.debate(cid, body["topic"], body.get("target") or {}, body.get("rounds", 3),
                                    body.get("first", "local"), body.get("claude_model") or "sonnet",
-                                   body.get("local_role", ""), body.get("claude_role", ""), body.get("settings")))
+                                   body.get("local_role", ""), body.get("claude_role", ""), body.get("settings"),
+                                   body.get("who") or "claude"))
+
+
+@router.get("/codex")
+async def codex_info():
+    """Is Codex usable on this PC (pinned CLI installed, the user signed in)? The login itself is never read."""
+    from . import llm_codex
+    ok, why = await asyncio.to_thread(llm_codex.available)
+    return {"available": ok, "reason": why}
 
 
 @router.get("/claude")
@@ -417,4 +427,18 @@ async def ask_claude(body: dict):
     prompt = (f"Ek bağlam:\n{ctx}\n\n---\n" if ctx else "") + f"Yerel modelin sana sorusu:\n{q}"
     r = await llm_claude.ask(prompt, model=body.get("claude_model") or CFG["llm"].get("claude_model") or "sonnet")
     bus.emit("llm", "Yerel model Claude'a danıştı", q[:200])
+    return r
+
+
+@router.post("/ask-codex")
+async def ask_codex(body: dict):
+    """For a harness' ask_codex tool (mcp_local.py): one question to Codex (read-only, nothing saved)."""
+    from . import llm_codex
+    q = (body.get("question") or "").strip()
+    if not q:
+        raise ValueError("Soru boş")
+    ctx = (body.get("context") or "").strip()
+    prompt = (f"Ek bağlam:\n{ctx}\n\n---\n" if ctx else "") + f"Yerel modelin sana sorusu:\n{q}"
+    r = await llm_codex.ask(prompt)
+    bus.emit("llm", "Yerel model Codex'e danıştı", q[:200])
     return r
