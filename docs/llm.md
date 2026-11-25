@@ -276,8 +276,25 @@ sohbet:
 | Farklı context (64k) ile açınca | "önbellek uyumsuz", dosya silindi, baştan okudu (73.6 sn) |
 | Önbellek boyutu | ~0.55 GB (4.2k token, kayıt noktalarıyla) |
 
-PC2'de 20 t/s ile 13k token'lık sohbet baştan ~10 dk sürüyor. Önbellekle model yeniden başlatıldıktan sonra da birkaç
-saniyede devam etmesi beklenir; bu PC2'de ayrıca ölçülmedi.
+PC2'de doğrulama (25 Kasım; Inkling IQ4_NL, 32k, uzmanlar CPU'da, `cache-ram 0`, ~9.4k token'lık sohbet, düşünme
+"kapalı"):
+
+| Durum | İlk token |
+|---|---|
+| İlk okuma | 476 sn (19.7 t/s) |
+| Takip mesajı | 2.3 sn (hazırlama yalnızca 13 token okudu) |
+| Başka sohbete geçiş (önce bu sohbet diske yazıldı) | 6.8 sn |
+| Model yeniden başlatıldıktan sonra (diskten 9.4k token, yükleme 5.7 sn) | 13.5 sn |
+| Ondan sonraki takip mesajı | 3.9 sn |
+| Önbellek boyutu | 9.4k token 472 MB; 2k token 310 MB |
+
+- **Düşünme seviyesi:** "kapalı" artık gerçekten en düşük seviyede ("Thinking effort level: 0"). Düzeltmeden önce
+  aynı türden bir soruda ~1200 token düşünüyordu, şimdi 200–800 karakter. Inkling düşünmeyi tamamen kapatamıyor.
+- **Seviye değiştirmek:** Sohbetin ortasında düşünme seviyesini değiştirmek sistem mesajının başını değiştirir.
+  Konuşma o yüzden bir kez baştan okunur (2k token'lık sohbette 145 sn).
+- **RAM:** En düşük boş RAM 2.2 GB oldu; diske yazma olmadı. 128k context, ~18 GB boş RAM'le sığmadı (boş RAM
+  1.2 GB'a indi).
+- **Öneri:** PC2'de Inkling için 32–64k context kullanılsın.
 
 Önbelleği yeniden kullanamayan bir model için koruma duruyor:
 - katalogda `"kv_cache": false` olan model `--slot-save-path` almaz;

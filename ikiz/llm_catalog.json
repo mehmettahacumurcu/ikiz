@@ -455,7 +455,7 @@
       "vision": {"path": "mmproj-thinkingmachines_Inkling-2-Mini-f16.gguf", "sha256": "13d35746643982d977c5ffdb593e987768dd355b8b5531c3103d51f3f0b21df7", "size": 639348512, "local": "mmproj-thinkingmachines_Inkling-2-Mini-f16.gguf"},
       "profiles": [
         {"id": "pc2", "vision_offload": false, "label": "PC2 tek", "host": "PC2", "rpc": [], "ctx_default": 131072, "ctx_max": 409600,
-         "speed": "ölçüldü (PC2, 400k): üretim ~12 t/s (13k dolu: 12.3), prompt ~20 t/s; 13.3k iğne testi geçti; ~40 sn'de yüklenir",
+         "speed": "ölçüldü (PC2): üretim ~11-12 t/s, prompt ~20 t/s; 13.3k iğne testi geçti; ~40 sn'de yüklenir. Sohbet önbelleği (32k): takip mesajı 2.3 sn, yeniden başlatma sonrası 13.5 sn (9.4k token baştan 476 sn). Diğer uygulamalar açıkken 32-64k önerilir",
          "note": "Uzmanlar RAM'de ve CPU'da (--no-op-offload). Ölçüm: süreç ~15 GB RAM, ~7.8 GB boş kaldı (23.6 GB boşken açıldı), GPU 7.7/8 GB; diske taşma yok. 19.9 GB boşken ilk uzun istekte boş RAM 5.5 GB'a indi: rahat çalışması için ~21 GB boş RAM gerekir (diğer uygulamaları kapat). Uzun bağlamda düşünme düşük, yanıt sınırı yüksek olmalı (≥1500-2000 token): düşünme bütçeyi yiyip cevabı kesebiliyor.",
          "tiers": [{"max": 409600, "args": {"fit": "off", "n-gpu-layers": 99, "n-cpu-moe": 99, "no-op-offload": true, "ubatch-size": 16, "cache-ram": 0,
                     "cache-type-k": "q4_0", "cache-type-v": "q4_0"}}]},
