@@ -199,6 +199,25 @@ def conv_key(req, header=None):
     return "h-" + h.hexdigest()[:24]
 
 
+PREFIX_PARAMS = ("tools", "tool_choice", "parallel_tool_calls", "chat_template_kwargs", "reasoning_effort")
+
+
+def prefix_key(req):
+    """A chat harness' system prompt and tool list (everything before the first user message): "p-<hash>". A new
+    harness session starts with the same ~25-35k tokens (opencode, Goose, Hermes); a saved copy of just that prefix
+    makes its first answer start in seconds instead of minutes on a slow-prefill model."""
+    head = []
+    for m in req.get("messages") or []:
+        if m.get("role") == "user":
+            break
+        head.append({"role": m.get("role"), "content": m.get("content")})
+    if not head:
+        return None
+    other = {k: req[k] for k in PREFIX_PARAMS if k in req}
+    h = hashlib.sha256(json.dumps([head, other], sort_keys=True, ensure_ascii=False, default=str).encode())
+    return "p-" + h.hexdigest()[:24]
+
+
 def has_images(req):
     for m in req.get("messages") or []:
         c = m.get("content")
@@ -412,6 +431,32 @@ async def _delayed_save(client_name):
         bus.emit("llm", "Sohbet önbelleği kaydedilemedi", str(e)[:300], "warn")
 
 
+async def _save_prefix(client, wp, client_name):
+    """Reads a harness' system prompt + tools into the slot (the start of the request about to run) and writes that as
+    wp["key"]. Caller holds the lock."""
+    req = wp["req"]
+    head = []
+    for m in req.get("messages") or []:
+        if m.get("role") == "user":
+            break
+        head.append(m)
+    base = {k: v for k, v in req.items() if k not in ("messages", "stream", "stream_options", "max_tokens", "n_predict",
+                                                      "temperature", "top_p", "top_k", "min_p", "presence_penalty",
+                                                      "repeat_penalty", "seed")}
+    renders = []
+    for ph in PLACEHOLDER:
+        body = {**base, "messages": head + [{"role": "user", "content": ph}]}
+        renders.append((await _post(client, "/apply-template", body, timeout=60)).get("prompt") or "")
+    prefix = cut_turn(common_prefix(*renders))
+    if len(prefix) < 2000:  # a short system prompt is read quickly anyway
+        return None
+    r = await _post(client, "/completion", {"prompt": prefix, "n_predict": 0, "cache_prompt": True, "id_slot": SLOT},
+                    timeout=900)
+    _slot.update(key=wp["key"], dirty=True,
+                 tokens=r.get("tokens_evaluated") or (r.get("timings") or {}).get("prompt_n"))
+    return await _save_now(client, client_name)
+
+
 def flush_sync(timeout=120):
     """Before the model is stopped: write a pending slot now (called from a worker thread or sync code)."""
     end = time.time() + timeout
@@ -512,6 +557,26 @@ async def _before(req, conv_header, client_name):
             meta = _meta(key)
             if not _bin(key).exists():
                 t.state = "none"
+                pk = prefix_key(req) if key.startswith("h-") else None
+                pmeta = _meta(pk) if pk else None
+                if pk and _bin(pk).exists() and pmeta and pmeta.get("sig") == signature()[0]:
+                    # a new session of a harness seen before: its system prompt + tools come from disk, llama-server
+                    # reads only the new messages
+                    t0 = time.time()
+                    data = await _post(c, f"/slots/{SLOT}?action=restore", {"filename": _bin(pk).name}, timeout=300)
+                    t.restore_ms = round((time.time() - t0) * 1000)
+                    t.tokens = data.get("n_restored")
+                    t.state = "prefix"
+                    pmeta["used"] = time.time()
+                    await asyncio.to_thread(_write_meta, pk, pmeta)
+                elif pk:
+                    # the first session of this harness (or model): read the prefix on its own and keep a copy; the
+                    # request then goes on from it. These tokens are read for this request anyway; only the copy
+                    # (a few seconds) is extra, and the slot is never cut back afterwards.
+                    try:
+                        await _save_prefix(c, {"key": pk, "req": req}, client_name)
+                    except (httpx.HTTPError, RuntimeError, OSError, KeyError, TypeError):
+                        pass  # no copy this time; the request is read normally
             elif not meta or meta.get("sig") != signature()[0]:
                 await asyncio.to_thread(_remove, key)
                 t.state = "mismatch"

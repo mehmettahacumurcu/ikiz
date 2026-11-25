@@ -171,12 +171,42 @@ def mcp_servers(root=None):
 
 # ---- skills ------------------------------------------------------------------------------------------------------
 
-def _stub(name, why, redirect=None):
+def _stub(name, why, redirect=None, where="ikiz GUI ajanında"):
     body = (f"# {name} (bu ortamda yok)\n\nBu skill Claude uygulamasının kendi araçlarına bağlı: {why}.\n")
     if redirect:
         body += f"\nBunun yerine **{redirect}** skill'ini yükle ve onun adımlarını izle.\n"
-    desc = f"(ikiz GUI ajanında kullanılamaz) {why}" + (f" — yerine {redirect}" if redirect else "")
+    desc = f"({where} kullanılamaz) {why}" + (f" — yerine {redirect}" if redirect else "")
     return f"---\nname: {name}\ndescription: {json.dumps(desc, ensure_ascii=False)}\n---\n\n{body}"
+
+
+def claude_only_skills(root=None):
+    """{name: why} of the user's Claude Code skills (~/.claude/skills) that need the Claude app's own tools: the
+    same rule as sync() uses for the GUI agent (CLAUDE_ONLY, or the skill text names one of those tools)."""
+    base = (root or claude_home()) / ".claude" / "skills"
+    out = {}
+    if base.is_dir():
+        for md in sorted(base.rglob("SKILL.md")):
+            meta, text = _frontmatter(md)
+            name = meta.get("name") or md.parent.name
+            only = CLAUDE_ONLY.get(name) or ("Claude'a özel araçlar" if CLAUDE_TOOL_REF.search(text) else None)
+            if only:
+                out.setdefault(name, only)
+    return out
+
+
+def shadow_skills(skills_dir, root=None):
+    """For a chat harness that reads ~/.claude/skills itself (Goose CLI: its config skills folder comes first, the
+    first skill of a name wins): a stub per Claude-only skill in <skills_dir>/claude-golge. Returns the names."""
+    dest_root = Path(skills_dir) / "claude-golge"
+    shutil.rmtree(dest_root, ignore_errors=True)
+    only = claude_only_skills(root)
+    for name, why in only.items():
+        if name == "computer-use":
+            why = "ekran kontrolü bu sohbet uygulamasında yok (yalnızca ikiz GUI ajanı ve Friday)"
+        dest = dest_root / re.sub(r"[^\w.-]", "_", name)
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "SKILL.md").write_text(_stub(name, why, where="bu sohbet uygulamasında"), encoding="utf-8")
+    return sorted(only)
 
 
 def _copy_skill(src, dest):

@@ -71,8 +71,12 @@ Listeye alınmayanlar:
   klasöründe açılır.
 - **ikiz araçları:** Her uygulamaya `ikiz-claude` adlı bir MCP sunucusu eklenir (`ikiz/mcp_gui.py`, GUI ajanınınkiyle
   aynı, ama ekran araçları olmadan: `IKIZ_MCP_EKRAN=0`). Yerel model onunla iki PC'yi yönetir: `list_pcs`,
-  `run_command` (pc=PC1/PC2), dosya okuma/yazma, işler, `local_llm_*`, `ask_claude` / `ask_codex`, `hafiza_*`, panel
-  izin veriyorsa `eposta_*` / `whatsapp_*`. E-posta/WhatsApp okunduktan sonra 30 dk komut, dosya yazma, Claude/Codex
+  `run_command` (pc=PC1/PC2), dosya okuma/yazma, işler, `ask_claude` / `ask_codex`, `hafiza_*`, panel
+  izin veriyorsa `eposta_*` / `whatsapp_*`. `claude_run*` ve `local_llm_*` harness'lerde kapalıdır
+  (`IKIZ_MCP_PROFIL=harness`): yerel model, üzerinde çalıştığı modeli durduramaz ve araç listesi kısalır. Hermes'te
+  tarayıcı, ses, resim üretme, zamanlanmış görev ve Hermes'in kendi hafızası kapalıdır (ortak hafıza `hafiza_*`).
+  opencode ve Goose CLI, `~/.claude/skills` altındaki yalnızca Claude uygulamasında çalışan skill'leri görmez:
+  opencode'da `permission.skill = deny`, Goose'ta aynı adlı uyarı skill'i (GUI ajanıyla aynı kural). E-posta/WhatsApp okunduktan sonra 30 dk komut, dosya yazma, Claude/Codex
   ve hafızaya yazma reddedilir. (25 Kasım'a kadar uygulamalarda yalnızca `ask_claude` ve hafıza vardı.) Token komut
   satırında görünmez; config.json'dan okunur.
   Not: bu uygulamaların kabuk araçları olduğu için yerel model dosyaları okuyabilir. Testte, MCP'siz kurulan Hermes
@@ -200,6 +204,10 @@ cache'i modelin çalıştığı PC'de diske kaydedilir (`kv_cache.py`, klasör `
 - **Hangi sohbet:** Panel sohbetleri kendi kimliğiyle gelir. Harness'ler (opencode, Goose, pi, Hermes) ikiz'in
   proxy'sinden geçtiği için onlar da önbellekten yararlanır; sohbetleri sistem mesajı, araçlar ve ilk kullanıcı
   mesajıyla tanınır.
+- **Harness başlangıcı (`p-` dosyaları):** Bir harness'in sistem mesajı ve araç listesi her yeni oturumda aynıdır
+  (opencode ~28k, Goose ~24k, Hermes ~34k token). Bu baş kısım ayrıca kaydedilir. Aynı harness'te yeni bir oturum
+  açılınca, slot başka bir şeyle dolu olsa bile, baş kısım diskten yüklenir ve yalnızca yeni mesaj okunur. İlk
+  kayıt, sohbetin kendisi kaydedildikten sonra boşta yapılır ve ek okuma gerektirmez. Ölçüm aşağıda.
 - **Hazırlama:** Her cevaptan sonra slot, bir sonraki isteğin başı olacak şekilde hazırlanır (sohbet şablonu
   cevapla birlikte yeniden uygulanır, düşünme kısmı çıkar). Böylece takip mesajında yalnızca yeni mesaj okunur;
   Qwen3.6 gibi geri sarılamayan katmanları olan modellerde de bu böyle.

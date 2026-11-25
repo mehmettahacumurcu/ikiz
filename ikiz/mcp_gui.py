@@ -33,6 +33,12 @@ os.environ.setdefault("IKIZ_MCP_TOOLS", "all")
 # IKIZ_MCP_EKRAN=0: no ekran_* (computer-use) tools - the chat harnesses (opencode, Goose CLI, pi, Hermes) use this
 # server too, but controlling the screen belongs to the GUI agent and Friday
 SCREEN = os.environ.get("IKIZ_MCP_EKRAN", "1") != "0"
+# IKIZ_MCP_PROFIL=harness: a chat harness running on a local model gets no Claude Code sessions (claude_run...; it
+# has ask_claude / ask_codex) and no model management (local_llm_*: it could stop the model it runs on). Fewer tool
+# schemas also make its first prompt shorter (~2-3k tokens), which matters on slow-prefill models.
+HARNESS_SKIP = {"claude_run", "claude_run_status", "claude_run_stop", "claude_sessions", "claude_projects",
+                "local_llm_ask", "local_llm_start", "local_llm_stop", "local_llm_status"}
+SKIP = HARNESS_SKIP if os.environ.get("IKIZ_MCP_PROFIL") == "harness" else set()
 
 import mcp_local  # noqa: E402 - configured by the environment set above
 import mcp.types as types  # noqa: E402
@@ -119,7 +125,7 @@ class Upstream:
                         init = await s.initialize()
                         self.instructions = init.instructions or ""
                         self.tools = [t for t in (await s.list_tools()).tools
-                                      if not t.name.startswith(LOCAL_PREFIXES)
+                                      if not t.name.startswith(LOCAL_PREFIXES) and t.name not in SKIP
                                       and (SCREEN or not t.name.startswith("ekran_"))]
                         self.error = ""
                         return
@@ -174,6 +180,8 @@ def build():
         try:
             if name in local_names or mcp_local.mcp._tool_manager.get_tool(name):
                 return await _call_local(name, args)
+            if name in SKIP:
+                raise PermissionError(f"{name} bu sohbet uygulamasında kapalı")
             if name.startswith("ekran_"):
                 if not SCREEN:
                     raise PermissionError("Ekran kontrolü bu uygulamada kapalı (yalnızca GUI ajanı ve Friday)")

@@ -34,6 +34,18 @@ class Keys(unittest.TestCase):
         self.assertTrue(a.startswith("h-"))
         self.assertIsNone(kv_cache.conv_key({"messages": []}))
 
+    def test_prefix_key_is_system_and_tools(self):
+        """New sessions of one harness share it (another first message), another tool list does not."""
+        tools = [{"type": "function", "function": {"name": "list_pcs", "parameters": {}}}]
+        sys_ = {"role": "system", "content": "harness sistemi"}
+        a = kv_cache.prefix_key({"messages": [sys_, {"role": "user", "content": "ilk"}], "tools": tools})
+        b = kv_cache.prefix_key({"messages": [sys_, {"role": "user", "content": "başka bir soru"}], "tools": tools})
+        c = kv_cache.prefix_key({"messages": [sys_, {"role": "user", "content": "ilk"}], "tools": tools[:0]})
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, c)
+        self.assertTrue(a.startswith("p-") and kv_cache.KEY_RE.match(a))
+        self.assertIsNone(kv_cache.prefix_key({"messages": [{"role": "user", "content": "sistem yok"}]}))
+
 
 class Prefix(unittest.TestCase):
     def test_cut_at_end_of_turn(self):

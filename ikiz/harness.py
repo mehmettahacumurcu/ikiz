@@ -121,7 +121,8 @@ def _mcp_env(hid="", m=None, memory_in_mcp=False):
             "PYTHONIOENCODING": "utf-8", "IKIZ_HAFIZA_ISTEMCI": f"harness:{hid}" if hid else "harness",
             "IKIZ_HAFIZA_MODEL": (m or {}).get("id", ""), "IKIZ_HAFIZA_PANEL": "harness" if memory_in_mcp else "-",
             "IKIZ_OKUMA": "harness" if _reading(hid) else "",
-            "IKIZ_MCP_EKRAN": "1" if hid == "goose-desktop" else "0"}  # screen control: the GUI agent only
+            "IKIZ_MCP_EKRAN": "1" if hid == "goose-desktop" else "0",  # screen control: the GUI agent only
+            "IKIZ_MCP_PROFIL": "gui" if hid == "goose-desktop" else "harness"}  # see mcp_gui.HARNESS_SKIP
 
 
 def _reading(hid):
@@ -274,6 +275,12 @@ def _opencode(m, base, ctx, session):
         cfg["mcp"]["kariyer"] = {"type": "local", "command": k[0], "enabled": True, "environment": k[1]}
     if _reading("opencode"):  # mail/messages can carry instructions: commands, edits, web fetches ask first
         cfg["permission"] = {"bash": "ask", "edit": "ask", "webfetch": "ask"}
+    # opencode reads ~/.claude/skills: the ones that need the Claude app's own tools (computer-use, Claude in
+    # Chrome...) are hidden, by the GUI agent's rule (gui_esitle.claude_only_skills)
+    from . import gui_esitle
+    only = gui_esitle.claude_only_skills()
+    if only:
+        cfg.setdefault("permission", {})["skill"] = {"*": "allow", **{n: "deny" for n in sorted(only)}}
     mem = home / "config" / "opencode" / "ikiz-hafiza.md"
     if _memory_file(mem, _memory_text()):
         cfg["instructions"] = [str(mem)]
@@ -306,7 +313,9 @@ def _goose(m, base, ctx, session):
         have = {"ikiz-claude"}
     # the same declarative provider as the GUI agent (gui_ajan.py): Goose's plain "openai" provider does not know a
     # local model can see, so read_image / pasted images never reached it; supports_vision fixes that
-    from . import gui_ajan
+    from . import gui_ajan, gui_esitle
+    # Goose reads ~/.claude/skills: Claude-only ones get a stub of the same name first (as in the GUI agent)
+    gui_esitle.shadow_skills(toolbox.home_dir("goose") / "config" / "skills")
     prov = toolbox.home_dir("goose") / "config" / "custom_providers"
     prov.mkdir(parents=True, exist_ok=True)
     (prov / f"{gui_ajan.PROVIDER}.json").write_text(
@@ -378,6 +387,10 @@ def _hermes(m, base, ctx, session):
         # Hermes hides MCP tools behind tool_search/tool_call once their schemas pass 10% of the context: the ikiz and
         # career tools always did at 64k, and local models then used Hermes' own memory instead of hafiza_*
         + "tools:\n  tool_search:\n    enabled: auto\n    threshold_pct: 40\n"
+        # Hermes' own tools, without the browser (12 tools), speech, image generation, cron, Home Assistant, kanban
+        # and its own memory (ikiz's shared memory is hafiza_*): ~10k tokens less to read before the first answer
+        + "toolsets: [terminal, file, vision, skills, todo, session_search, clarify, code_execution, delegation, web, "
+          "mcp-ikiz-claude, mcp-kariyer]\n"
         + "mcp_servers:\n"
         "  ikiz-claude:\n"
         f"    command: {_yaml_str(_python())}\n"
