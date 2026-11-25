@@ -24,6 +24,11 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# settings as --env KEY=VALUE arguments: Goose Desktop drops an extension's `envs` when it opens a session
+for _i, _a in enumerate(sys.argv[1:], 1):
+    if _a == "--env" and _i + 1 < len(sys.argv):
+        _k, _, _v = sys.argv[_i + 1].partition("=")
+        os.environ[_k] = _v
 os.environ.setdefault("IKIZ_MCP_TOOLS", "all")
 
 import mcp_local  # noqa: E402 - configured by the environment set above

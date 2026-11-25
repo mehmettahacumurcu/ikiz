@@ -34,6 +34,7 @@ KEY_ENV = "IKIZ_LLM_API_KEY"
 MANAGED_FILE = "ikiz-yonetilen.json"
 DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 MCP_GUI = Path(__file__).with_name("mcp_gui.py")
+MCP_ENV = Path(__file__).with_name("mcp_env.py")
 # Goose's own tools (developer extension, unprefixed): commands and file writes ask, reading does not
 GOOSE_ASK = ["shell", "write", "edit"]
 GOOSE_ALLOW = ["tree", "read_image"]
@@ -192,21 +193,35 @@ def _provider(m, base, ctx, vision):
             "skip_canonical_filtering": True}
 
 
+def _env_args(env):
+    """--env KEY=VALUE pairs: Goose Desktop drops an extension's `envs` when it opens a session (the CLI keeps them),
+    so the (non-secret) settings go on the command line too."""
+    out = []
+    for k, v in env.items():
+        out += ["--env", f"{k}={v}"]
+    return out
+
+
 def _extensions(m, base, exts_from_claude):
     from . import harness
     env = {k: v for k, v in harness._mcp_env(HID, m, memory_in_mcp=True).items() if v}
     out = {"ikiz": {"enabled": True, "type": "stdio", "name": "ikiz",
                     "description": "ikiz: iki PC'yi yönetme, dosyalar, komutlar, Claude, yerel modeller, hafıza, "
                                    "e-posta/WhatsApp (okuma), ekran kontrolü",
-                    "cmd": harness._python(), "args": [str(MCP_GUI)], "envs": env, "env_keys": [], "timeout": 1900,
-                    "bundled": None}}
+                    "cmd": harness._python(), "args": [str(MCP_GUI)] + _env_args(env), "envs": env, "env_keys": [],
+                    "timeout": 1900, "bundled": None}}
     k = harness._kariyer(base)
     if k:
         out["kariyer"] = {"enabled": True, "type": "stdio", "name": "kariyer",
                           "description": "Kariyer asistanı (ilan, uygunluk, CV, başvuru hazırlığı)",
-                          "cmd": k[0][0], "args": k[0][1:], "envs": k[1], "env_keys": [], "timeout": 900,
-                          "bundled": None}
-    out.update(exts_from_claude)
+                          "cmd": harness._python(), "args": [str(MCP_ENV)] + _env_args(k[1]) + ["--"] + k[0],
+                          "envs": k[1], "env_keys": [], "timeout": 900, "bundled": None}
+    for name, ext in exts_from_claude.items():
+        ext = dict(ext)
+        if ext.get("type") == "stdio" and ext.get("envs"):  # same reason as above: settings on the command line
+            ext["args"] = [str(MCP_ENV)] + _env_args(ext["envs"]) + ["--", ext["cmd"]] + list(ext.get("args") or [])
+            ext["cmd"] = harness._python()
+        out[name] = ext
     return out
 
 

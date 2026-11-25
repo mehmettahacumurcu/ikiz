@@ -174,7 +174,14 @@ Her PC'nin ikiz ajanında çalışır. `pc` ile hedef seçilir. Claude Code da a
     - Düzeltmeler:
       - Vekil stdio'yu hemen açıyor; ajanın araç listesini ilk `tools/list`'te kısa denemelerle alıyor. Ajan kapalıyken bile `initialize` 3 sn'de cevaplanıyor.
       - Tanımadığı istekleri (`server/discover`) "method not found" (-32601) ile cevaplıyor; kariyer sunucusunun mcp 2.3'ü de böyle yapıyor.
-    - Sonra `goose acp` ile açılan oturumda ikiz ve kariyer uzantıları hatasız yüklendi. Goose Desktop penceresinde ~2 dk'lık bir tekrar deneme gerekiyor.
+    - Sonra `goose acp` ile açılan oturumda ikiz ve kariyer uzantıları hatasız yüklendi.
+  - İkinci masaüstü denemesi (02187f1):
+    - ikiz uzantısı artık açıldı; "uzantı yüklenemedi" uyarısı gelmedi.
+    - Ama ajanın araçları (`ekran_*`, `list_pcs`…) yoktu ve `ask_claude` "token yanlış" dedi. Not Defteri açılmadı, onay sorulacak bir çağrı da olmadı.
+    - Neden: Goose Desktop oturum açarken uzantının `envs` alanını boşaltıyor (oturum kaydında `"envs": {}`; CLI ve ACP oturumlarında değerler duruyor). Vekil ikiz'in `config.json` yolunu alamadı, varsayılan 7777 ajanına boş tokenla gitti.
+    - Düzeltme: ayarlar `--env KEY=VALUE` argümanı olarak da veriliyor; argümanlar korunuyor. Kariyer ve `cc-*` uzantıları `ikiz/mcp_env.py` başlatıcısıyla açılıyor.
+    - Yalnızca argümanla (ortam değişkeni olmadan) vekil 42 aracı (`ekran_*` dahil) yükledi.
+    - Goose Desktop penceresinde bir tekrar deneme gerekiyor.
 
 ## Kullanıcının yapacakları
 
@@ -194,6 +201,7 @@ Her PC'nin ikiz ajanında çalışır. `pc` ile hedef seçilir. Claude Code da a
 
 ## Bilinen sınırlar
 
+- Goose Desktop, kullanıcının arayüzden eklediği stdio uzantılarının ortam değişkenlerini oturuma geçirmeyebilir (ikiz'inkiler argümanla verildiği için etkilenmez).
 - Goose Desktop uzantıları açarken önce `server/discover` gönderiyor. ikiz'in vekili bunu "method not found" ile cevaplıyor. Başka bir Python MCP sunucusu (mcp 1.x) aynı sorunu yaşayabilir; o sunucunun mcp kütüphanesi 2.x'e güncellenmeli.
 
 - Ekran kontrolü yalnızca ana ekranı görür. Yönetici olarak çalışan pencerelere Windows girdi göndermez (hata döner).

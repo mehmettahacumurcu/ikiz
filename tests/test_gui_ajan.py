@@ -144,6 +144,23 @@ class SyncTest(unittest.TestCase):
         self.assertTrue((cdir / "skills" / "ikiz" / "ekran-kontrolu" / "SKILL.md").is_file())
 
 
+class EnvArgsTest(unittest.TestCase):
+    def test_extensions_carry_settings_as_arguments(self):
+        from ikiz import llm, mcp_env
+        m = {"id": "deneme", "name": "Deneme"}
+        exts = gui_ajan._extensions(m, "http://127.0.0.1:1/llm/x", {"cc-a": {
+            "type": "stdio", "name": "cc-a", "cmd": "a.exe", "args": ["-x"], "envs": {"DIL": "tr"}}})
+        args = exts["ikiz"]["args"]
+        self.assertTrue(args[0].endswith("mcp_gui.py"))
+        self.assertIn("--env", args)
+        self.assertTrue(any(a.startswith("IKIZ_CONFIG_FILE=") for a in args))
+        self.assertTrue(exts["cc-a"]["args"][0].endswith("mcp_env.py"))
+        env, cmd = mcp_env.split(exts["cc-a"]["args"][1:])
+        self.assertEqual(env, {"DIL": "tr"})
+        self.assertEqual(cmd, ["a.exe", "-x"])
+        del llm
+
+
 class EkranGuardTest(unittest.TestCase):
     def test_irreversible(self):
         self.assertTrue(ekran.irreversible_word({"ad": "Gönder", "ust": []}))
