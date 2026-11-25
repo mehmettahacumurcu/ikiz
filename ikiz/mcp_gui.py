@@ -175,11 +175,47 @@ def build():
     return server
 
 
+def _known_methods():
+    import typing
+    out = set()
+    for union in (types.ClientRequest, types.ClientNotification):
+        for model in typing.get_args(union.model_fields["root"].annotation):
+            out.update(typing.get_args(model.model_fields["method"].annotation))
+    return out
+
+
+KNOWN = _known_methods()
+
+
+async def _only_known(read, write, out):
+    """Answers requests this MCP library does not know (Goose Desktop starts with the newer `server/discover`) with
+    "method not found", so the client falls back to `initialize`. The library itself would answer "invalid params",
+    and Goose Desktop then gives up on the extension."""
+    from mcp.shared.message import SessionMessage
+    async with out:
+        async for item in read:
+            root = getattr(getattr(item, "message", None), "root", None)
+            if isinstance(root, types.JSONRPCRequest) and root.method not in KNOWN:
+                err = types.JSONRPCError(jsonrpc="2.0", id=root.id,
+                                         error=types.ErrorData(code=types.METHOD_NOT_FOUND, message="Method not found",
+                                                               data=root.method))
+                await write.send(SessionMessage(types.JSONRPCMessage(err)))
+                continue
+            if isinstance(root, types.JSONRPCNotification) and root.method not in KNOWN:
+                continue
+            await out.send(item)
+
+
 async def main():
+    import anyio
     await up.load()
     server = build()
     async with stdio_server() as (r, w):
-        await server.run(r, w, server.create_initialization_options())
+        send, recv = anyio.create_memory_object_stream(100)
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_only_known, r, w, send)
+            await server.run(recv, w, server.create_initialization_options())
+            tg.cancel_scope.cancel()
 
 
 if __name__ == "__main__":

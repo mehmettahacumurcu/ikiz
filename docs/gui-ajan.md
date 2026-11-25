@@ -167,7 +167,10 @@ Her PC'nin ikiz ajanında çalışır. `pc` ile hedef seçilir. Claude Code da a
     - PC2'de `run_command` (`hostname` → `DESKTOP-RRBLVHN`).
     - Hafızadan `Index.md` okundu.
   - Ekran görüntüsü 0,1 sn sürdü (1920×1080 → 1280×720, ~230 KB). UI Automation ilk açılışta 0,5 sn, sonra 15 ms.
-  - Not Defteri ve onay penceresi testlerinin sonucu teslim notunda.
+  - Masaüstü denemesi (koordinatörün verdiği ~3 dk; yalnızca Goose ve Not Defteri penceresi):
+    - **Onay penceresi çalıştı.** Goose, `load_skill`, `shell` ve iki uzantı yönetimi isteği için onay sordu ve cevabı bekledi. Cevapları ekranı izleyen kullanıcı verdi (`shell` için "her zaman izin ver"). ikiz bir sonraki açılışta `shell`'i yeniden "önce sor"a çeker.
+    - **Not Defteri'ne yazma doğrulanamadı.** ikiz uzantısı Goose Desktop'ta açılamadı. Desktop önce MCP'nin yeni taslaktaki `server/discover` isteğini gönderiyor; ikiz'in kullandığı mcp 1.30 buna "geçersiz parametre" diyor ve Goose uzantıyı bırakıyor. Model ekran araçlarını bulamayınca Not Defteri'ni Goose'un `shell` aracıyla açtı; Not Defteri'ne bir şey yazılmadı.
+    - Düzeltme: `mcp_gui.py` tanımadığı istekleri "method not found" (-32601) ile cevaplıyor, Goose da `initialize`'a düşüyor (kariyer sunucusunun mcp 2.3'ü de böyle yapıyor). `goose acp` ile açılan oturumda ikiz ve kariyer uzantıları hatasız yüklendi. Goose Desktop penceresinde ~2 dk'lık bir tekrar deneme gerekiyor.
 
 ## Kullanıcının yapacakları
 
@@ -186,6 +189,8 @@ Her PC'nin ikiz ajanında çalışır. `pc` ile hedef seçilir. Claude Code da a
 6. **Goose'un kendi güncellemesi:** Otomatik indirme kapalı (`GOOSE_DISABLE_AUTO_DOWNLOAD`). Sürüm ikiz'in `tools_manifest.json`'unda sabittir; "güncelleme var" uyarısını yok sayabilirsin.
 
 ## Bilinen sınırlar
+
+- Goose Desktop uzantıları açarken önce `server/discover` gönderiyor. ikiz'in vekili bunu "method not found" ile cevaplıyor. Başka bir Python MCP sunucusu (mcp 1.x) aynı sorunu yaşayabilir; o sunucunun mcp kütüphanesi 2.x'e güncellenmeli.
 
 - Ekran kontrolü yalnızca ana ekranı görür. Yönetici olarak çalışan pencerelere Windows girdi göndermez (hata döner).
 - Enter ya da Ctrl+Enter ile gönderen alanlar (sohbet kutuları, e-posta istemcileri) yalnızca odakta bir "Gönder" düğmesi varsa yakalanır. Bir metin alanında Enter'ın ne yapacağı bilinemez.
