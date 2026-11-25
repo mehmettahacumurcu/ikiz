@@ -31,11 +31,14 @@ import os
 import re
 from collections import Counter
 
-from .config import ROOT
+from pathlib import Path
+
+from .config import LOG_DIR, ROOT
 from .okuma import ReadError, mask, parse_range
 
-KEYRING_SERVICE = "kariyer-asistani-gmail"  # shared with the career assistant (ilan/gmail.py KEYRING_SERVIS)
-CONF = ROOT / "eposta.json"
+# shared with the career assistant (ilan/gmail.py KEYRING_SERVIS); IKIZ_EPOSTA_KEYRING / _CONF: tests only
+KEYRING_SERVICE = os.environ.get("IKIZ_EPOSTA_KEYRING") or "kariyer-asistani-gmail"
+CONF = Path(os.environ.get("IKIZ_EPOSTA_CONF") or ROOT / "eposta.json")
 MAX_TEXT = 12000
 MAX_ATTACH_TEXT = 20000
 MAX_IMAGE = 4 * 1024 * 1024
@@ -49,6 +52,8 @@ TEXT_EXT = (".txt", ".csv", ".md", ".json", ".xml", ".log", ".ics", ".vcf", ".ht
 
 def _kariyer_gmail_json():
     """The career assistant's gmail.json ({"adres"}), where its own setup writes it."""
+    if os.environ.get("IKIZ_EPOSTA_KARIYER_JSON"):  # tests only
+        return Path(os.environ["IKIZ_EPOSTA_KARIYER_JSON"])
     try:
         from . import kariyer
         repo = kariyer.repo()
@@ -575,7 +580,7 @@ def digest(gun=1, donem=""):
         text = clean_text(_body(email.message_from_bytes(raw, policy=email.policy.default)))[0] if raw else ""
         item = {"id": f"INBOX:{r['uid']}", "tarih": r["tarih"], "gonderen": r["gonderen"], "konu": r["konu"],
                 "okunmamis": not seen, "ozet": mask(" ".join(text.split())[:200])[0]}
-        cats, auto = _sort(item, text, r["flags"], me)
+        cats, auto = _sort({**item, "alici": r.get("alici") or ""}, text, r["flags"], me)
         senders[re.sub(r".*<|>.*", "", r["gonderen"]) or r["gonderen"]] += 1
         if not cats:
             rest += 1
@@ -592,3 +597,116 @@ def _logout(imap):
         imap.logout()
     except Exception:  # noqa: BLE001
         pass
+
+
+# ---- set-up from the panel, the connection test and the daily digest ------------------------------------------------
+
+def _scrub(text, secret):
+    return text.replace(secret, "***") if secret else text
+
+
+def connect(adres, sifre="", sunucu="imap.gmail.com"):
+    """The panel's set-up: a read-only test login, then the app password into the Credential Manager entry shared with
+    the career assistant, the address into eposta.json (and into the assistant's gmail.json when it has none, so its
+    application tracking finds the same entry). The password is never logged, returned or written anywhere else; an
+    empty one reuses the password already stored for that address. -> {"ok", "adres", "kariyer", "son": latest(5)}"""
+    from . import wincred
+    adres = str(adres or "").strip()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", adres):
+        raise ReadError("Geçerli bir e-posta adresi yaz")
+    sunucu = str(sunucu or "imap.gmail.com").strip()
+    pw = re.sub(r"\s+", "", str(sifre or ""))
+    stored = not pw
+    if stored:
+        pw = _password(adres)
+        if not pw:
+            raise ReadError("Uygulama şifresini yaz (bu adres için kayıtlı bir şifre yok)")
+    try:
+        if os.environ.get("IKIZ_EPOSTA_SAHTE"):
+            from .eposta_sahte import FakeIMAP
+            imap = FakeIMAP(os.environ["IKIZ_EPOSTA_SAHTE"])
+        else:
+            imap = imaplib.IMAP4_SSL(sunucu, 993, timeout=60)
+        try:
+            imap.login(adres, pw)
+            typ, _ = imap.select("INBOX", readonly=True)
+            if typ != "OK":
+                raise ReadError("Gelen kutusu açılamadı")
+        finally:
+            _logout(imap)
+    except imaplib.IMAP4.error as e:
+        raise ReadError(_scrub(f"Giriş olmadı ({e}). Uygulama şifresini ve Gmail ayarlarında IMAP'in açık olduğunu "
+                               "kontrol et.", pw)) from None
+    except OSError as e:
+        raise ReadError(_scrub(f"{sunucu} sunucusuna bağlanılamadı ({e.__class__.__name__}).", pw)) from None
+    if not stored:
+        wincred.write_keyring(KEYRING_SERVICE, adres, pw)  # python-keyring's format: the assistant reads it too
+    pw = sifre = None
+    CONF.write_text(json.dumps({"adres": adres, "sunucu": sunucu, "port": 993}, ensure_ascii=False), encoding="utf-8")
+    kariyer = None
+    k = _kariyer_gmail_json()
+    if k and k.parent.parent.exists():
+        try:
+            old = json.loads(k.read_text(encoding="utf-8")) if k.exists() else {}
+        except (OSError, ValueError):
+            old = {}
+        if old.get("adres") in (None, "", adres):
+            k.parent.mkdir(parents=True, exist_ok=True)
+            k.write_text(json.dumps({**old, "adres": adres}, ensure_ascii=False), encoding="utf-8")
+            kariyer = str(k)
+    return {"ok": True, "adres": adres, "kariyer": kariyer, "son": latest(5)}
+
+
+def latest(adet=5):
+    """The connection test: sender, subject and date of the newest mails in the inbox (no bodies)."""
+    return [{"tarih": r.get("tarih"), "gonderen": r.get("gonderen"), "konu": r.get("konu")}
+            for r in search(adet=adet)]
+
+
+DIGEST_FILE = LOG_DIR / "eposta-ozet.json"
+
+
+def run_digest(gun=1):
+    """Makes the daily digest now, keeps it for the panel (logs folder, this PC only) and notifies."""
+    from .events import bus
+    d = digest(gun=gun)
+    d["zaman"] = dt.datetime.now().isoformat(timespec="minutes")
+    DIGEST_FILE.parent.mkdir(parents=True, exist_ok=True)
+    DIGEST_FILE.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    bus.emit("okuma", "E-posta özeti hazır", f"{d['adet']} e-posta · {len(d['onemli'])} önemli · "
+             f"{len(d['yanit_bekleyen'])} yanıt bekliyor · {len(d['is_staj'])} iş/staj", "info")
+    return d
+
+
+def last_digest():
+    try:
+        return json.loads(DIGEST_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _digest_time():
+    from .config import CFG
+    t = str(((CFG.get("okuma") or {}).get("eposta") or {}).get("ozet_saat") or "08:30")
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", t)
+    return (int(m.group(1)), int(m.group(2))) if m else None  # "kapali" (or anything else): off
+
+
+async def digest_loop():
+    """On the PC that holds the mail: once a day after ozet_saat (default 08:30) the daily digest is made by itself,
+    as soon as e-mail is connected."""
+    import asyncio
+
+    from .okuma import is_owner
+    while True:
+        await asyncio.sleep(600)
+        try:
+            when = _digest_time()
+            if not when or not is_owner() or os.environ.get("IKIZ_EPOSTA_SAHTE"):
+                continue
+            now = dt.datetime.now()
+            last = (last_digest() or {}).get("zaman", "")
+            if (now.hour, now.minute) >= when and not last.startswith(now.date().isoformat())                     and (await asyncio.to_thread(status)).get("kurulu"):
+                await asyncio.to_thread(run_digest)
+        except Exception as e:  # noqa: BLE001 - a mail error must not stop the agent
+            print(f"e-posta özeti: {e.__class__.__name__}")

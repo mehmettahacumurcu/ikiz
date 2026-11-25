@@ -12,6 +12,7 @@ dependencies = [
     "pyaudiowpatch>=0.2.12; sys_platform == 'win32'",
     "numpy>=2.0",
     "pypdf>=7.1.1",
+    "segno>=1.6",
 ]
 
 [project.scripts]

@@ -53,9 +53,12 @@ async def lifespan(_app):
     from . import whatsapp
     threading.Thread(target=whatsapp.autostart, daemon=True).start()  # a paired read-only WhatsApp keeps syncing
     day_logs = asyncio.create_task(_day_logs())
+    from . import eposta
+    mail_digest = asyncio.create_task(eposta.digest_loop())  # the daily e-mail digest, once mail is connected
     async with mcp.session_manager.run():
         yield
     day_logs.cancel()
+    mail_digest.cancel()
     from .friday import friday
     friday.worker.stop()  # the speech process (and with it the microphone) never outlives the agent
     if whatsapp.running():

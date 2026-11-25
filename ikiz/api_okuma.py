@@ -62,7 +62,7 @@ async def access(limit: int = 60):
     return _owner_only() or await asyncio.to_thread(okuma.recent_access, min(limit, 300))
 
 
-# ---- e-mail set-up (the user types the password in a console window on this PC; ikiz never sees it) -----------
+# ---- e-mail set-up: the panel's form (eposta/bagla) or a console window on this PC (eposta/kur) -------------
 
 @router.post("/eposta/kur")
 async def eposta_setup():
@@ -77,6 +77,52 @@ async def eposta_setup():
                      creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
     return {"ok": True, "mesaj": f"{CFG['name']} ekranında kurulum penceresi açıldı: adresi ve uygulama şifresini "
                                  "oraya yaz."}
+
+
+@router.post("/eposta/bagla")
+async def eposta_connect(body: dict):
+    """The panel's set-up form: {adres, sifre} -> test login, the password into the shared Credential Manager entry,
+    the newest 5 subjects back. The password is not logged or returned (FastAPI and uvicorn do not log bodies; errors
+    are scrubbed in eposta.connect)."""
+    blocked = _owner_only()
+    if blocked:
+        return blocked
+    try:
+        r = await asyncio.to_thread(eposta.connect, body.get("adres"), body.get("sifre") or "", body.get("sunucu"))
+    except okuma.ReadError as e:
+        return _err(e)
+    except Exception as e:  # noqa: BLE001 - only the error's kind: nothing that could carry the password
+        return JSONResponse({"error": f"Kurulamadı ({e.__class__.__name__})"}, status_code=400)
+    finally:
+        body.clear()
+    return {**(await asyncio.to_thread(eposta.status)), **r}
+
+
+@router.post("/eposta/test")
+async def eposta_test():
+    blocked = _owner_only()
+    if blocked:
+        return blocked
+    try:
+        return {"son": await asyncio.to_thread(eposta.latest, 5)}
+    except okuma.ReadError as e:
+        return _err(e)
+
+
+@router.get("/eposta/ozet")
+async def eposta_last_digest():
+    return _owner_only() or {"ozet": await asyncio.to_thread(eposta.last_digest)}
+
+
+@router.post("/eposta/ozet")
+async def eposta_digest_now():
+    blocked = _owner_only()
+    if blocked:
+        return blocked
+    try:
+        return {"ozet": await asyncio.to_thread(eposta.run_digest)}
+    except okuma.ReadError as e:
+        return _err(e)
 
 
 @router.post("/eposta/kaldir")
@@ -101,12 +147,23 @@ async def wa_status(qr: bool = True):
         return blocked
     st = await asyncio.to_thread(whatsapp.status)
     if qr and st.get("qr"):
-        from . import gateway
         try:
-            st["qr_svg"] = await asyncio.to_thread(gateway._qr_svg, st["qr"])
+            st["qr_svg"] = await asyncio.to_thread(whatsapp.qr_svg, st["qr"])
         except Exception as e:  # noqa: BLE001 - the raw code is still shown
-            st["qr_hata"] = f"QR çizilemedi ({e}); Hermes kurulu olmalı (LLM → Kurulum)"
+            st["qr_hata"] = f"QR çizilemedi ({e}); ikiz klasöründe 'uv sync' çalıştır"
     return st
+
+
+@router.post("/whatsapp/test")
+async def wa_test():
+    """After pairing: the 5 newest chats (names and times only)."""
+    blocked = _owner_only()
+    if blocked:
+        return blocked
+    try:
+        return {"sohbetler": await asyncio.to_thread(whatsapp.chats, 5)}
+    except okuma.ReadError as e:
+        return _err(e)
 
 
 @router.post("/whatsapp/kur")
