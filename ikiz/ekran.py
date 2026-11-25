@@ -72,6 +72,7 @@ SENSITIVE_FIELD = re.compile(
     r"doğrulama kodu|dogrulama kodu|verification code|\b2fa\b|iki adımlı|iki adimli|two-factor|authenticator|totp)")
 ACTION_KINDS = ("tikla", "kritik_tikla", "yaz", "tus", "kaydir", "pencere_sec", "uygulama_ac")
 GRANT_HOURS = 8
+TYPE_DELAY = 0.02  # seconds between typed characters
 
 _lock = threading.Lock()
 _stop = threading.Event()
@@ -341,6 +342,14 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     $q = $line | ConvertFrom-Json
     if ($q.op -eq 'nokta') { $e = $AE::FromPoint((New-Object System.Windows.Point([double]$q.x, [double]$q.y))) }
     else { $e = $AE::FocusedElement }
+    if ($q.op -eq 'metin') {
+      $t = $null
+      try { $t = $e.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(20000) } catch {}
+      if ($t -eq $null) { try { $t = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch {} }
+      [Console]::Out.WriteLine((@{ metin = $t } | ConvertTo-Json -Compress))
+      [Console]::Out.Flush()
+      continue
+    }
     if (-not $e) { $r = @{ yok = $true } } else {
       $r = Info $e
       $ust = @(); $top = ''
@@ -833,8 +842,8 @@ def ekran_yaz(metin, oturum=""):
             raise PermissionError(f"Acil durdurma: yazma {typed}/{len(text)} karakterde kesildi")
         if ch == "\r":
             continue
-        if ch in "\n\t":
-            vk = 0x0D if ch == "\n" else 0x09
+        if ch in "\n\t ":  # Enter, Tab and Space as real keys: some editors drop them as Unicode packets
+            vk = {"\n": 0x0D, "\t": 0x09, " ": 0x20}[ch]
             _send([_key(vk), _key(vk, up=True)])
         else:
             units = ch.encode("utf-16-le")
@@ -846,9 +855,23 @@ def ekran_yaz(metin, oturum=""):
         typed += 1
         if typed % 40 == 0 and user32.GetForegroundWindow() != fg["hwnd"]:
             raise PermissionError(f"Ön pencere değişti: yazma {typed}/{len(text)} karakterde durduruldu")
-        time.sleep(0.004)
+        time.sleep(TYPE_DELAY)  # WinUI editors (Windows 11 Notepad) drop characters that come faster
     _record(key, "yaz", app, f"{len(text)} karakter")
-    return {"ok": True, "yazilan": typed, "uygulama": app, "dogrula": "sonucu görmek için ekran_goruntu çağır"}
+    out = {"ok": True, "yazilan": typed, "uygulama": app}
+    time.sleep(0.2)
+    got = _uia.ask({"op": "metin"})  # the field's text as UI Automation reads it (no clipboard)
+    field = (got or {}).get("metin")
+    if isinstance(field, str):
+        norm = lambda t: t.replace("\r\n", "\n").replace("\r", "\n")  # noqa: E731
+        ok = norm(text) in norm(field)
+        out["dogrulandi"] = ok
+        if not ok:
+            out["alandaki_metin"] = field[-300:]
+            out["uyari"] = ("Alandaki metin yazılanla aynı değil (bazı karakterler düşmüş olabilir). ekran_goruntu ile "
+                            "bak; gerekirse ctrl+z ile geri al ve yeniden yaz.")
+    else:
+        out["dogrula"] = "alanın metni okunamadı: sonucu görmek için ekran_goruntu çağır"
+    return out
 
 
 def parse_keys(tuslar):

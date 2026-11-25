@@ -181,7 +181,15 @@ Her PC'nin ikiz ajanında çalışır. `pc` ile hedef seçilir. Claude Code da a
     - Neden: Goose Desktop oturum açarken uzantının `envs` alanını boşaltıyor (oturum kaydında `"envs": {}`; CLI ve ACP oturumlarında değerler duruyor). Vekil ikiz'in `config.json` yolunu alamadı, varsayılan 7777 ajanına boş tokenla gitti.
     - Düzeltme: ayarlar `--env KEY=VALUE` argümanı olarak da veriliyor; argümanlar korunuyor. Kariyer ve `cc-*` uzantıları `ikiz/mcp_env.py` başlatıcısıyla açılıyor.
     - Yalnızca argümanla (ortam değişkeni olmadan) vekil 42 aracı (`ekran_*` dahil) yükledi.
-    - Goose Desktop penceresinde bir tekrar deneme gerekiyor.
+  - Üçüncü masaüstü denemesi (f214ac3):
+    - **ikiz uzantısı ve ekran araçları yüklendi.** Model ikiz araçlarını çağırdı: `ekran_uygulama_ac` → `ekran_pencere_sec` → `ekran_goruntu` → `ekran_yaz` → `ekran_goruntu`.
+    - **Onay penceresi çalıştı.** `ekran_uygulama_ac` için Goose "Ekran Uygulama Ac · uygulama: notepad" kartını gösterdi (Bir Kez İzin Ver / Her Zaman İzin Ver / Reddet). "Bir Kez" ile Not Defteri açıldı ve oturuma izin verildi. Sonraki tıklama/yazma araçları onaysız çalıştı (izinli uygulama).
+    - **Not Defteri'ne yazma kısmen oldu.** `ekran_yaz` 41 karakterin hepsini gönderdi, ama Windows 11 Not Defteri bazılarını düşürdü. Çıkan metin "Merhaba,en iz GUI janı.Bu rr test." oldu. Model son ekran görüntüsünde farkı kendisi gördü ve bildirdi; Not Defteri kaydedilmeden kapatıldı.
+    - Düzeltme:
+      - yazma 4 ms yerine 20 ms aralıkla
+      - Boşluk, Enter ve Tab gerçek tuş olarak
+      - `ekran_yaz` yazdıktan sonra alanın metnini UI Automation ile okuyup `dogrulandi: true/false` döndürüyor; tutmazsa alandaki metni gösteriyor
+    - Masaüstünde yeniden denenmedi.
 
 ## Kullanıcının yapacakları
 
