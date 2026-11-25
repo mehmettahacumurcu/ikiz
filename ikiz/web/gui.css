@@ -1,0 +1,10 @@
+/* GUI agent dialog (gui.js) */
+dialog.gui-dlg { width: min(980px, 96vw); max-height: 90vh; overflow: auto; }
+.gui-head h2 { margin: 0; }
+.gui-dlg .card { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.gui-dlg h3 { font-size: 14px; margin: 10px 0 2px; }
+.gui-t { width: 100%; border-collapse: collapse; }
+.gui-t td, .gui-t th { padding: 3px 6px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+.gui-t th { color: var(--muted); font-weight: 600; }
+.gui-dlg .chip.ok { background: #3ccf7a22; color: var(--ok); font-family: inherit; }
+.gui-dlg button.danger { background: var(--err); color: #fff; border-color: var(--err); }

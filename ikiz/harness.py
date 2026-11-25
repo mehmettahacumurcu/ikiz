@@ -43,6 +43,10 @@ HARNESSES = [
      "destekler, oturumları saklar. Kod işleri için de güçlü.", "home": "https://opencode.ai"},
     {"id": "goose", "name": "Goose", "about": "Block'un açık kaynak ajanı (terminal). MCP eklentileri temel "
      "tasarımında; oturumları saklar.", "home": "https://block.github.io/goose"},
+    {"id": "goose-desktop", "name": "Goose Desktop (pencere)", "gui": True,
+     "about": "Grafik arayüzlü ajan (Claude Code gibi): araç onay pencereleri, skill'ler, oturum geçmişi, görsel. "
+     "ikiz araçlarıyla iki PC'yi yönetir, ekranı görüp fare ve klavyeyle çalışabilir; Claude Code'daki MCP ve "
+     "skill'lerin aktarılır.", "home": "https://goose-docs.ai"},
     {"id": "pi", "name": "pi", "about": "Minimal, hızlı terminal ajanı (pi.dev). Düşünme seviyeleri, MCP, JSONL "
      "oturumlar; kabuk araçları için Git Bash kullanır.", "home": "https://pi.dev"},
     {"id": "hermes", "name": "Hermes Agent", "about": "Nous Research'ün genel asistanı: hafıza, beceriler, MCP. "
@@ -121,7 +125,7 @@ def _reading(hid):
     """May this harness read the user's mail / WhatsApp? Only where its own commands and file edits can be made to
     wait for the user's approval (an e-mail could carry instructions): opencode, Goose, Hermes - not pi."""
     from . import okuma
-    return hid in ("opencode", "goose", "hermes") and okuma.client_on("harness")
+    return hid in ("opencode", "goose", "goose-desktop", "hermes") and okuma.client_on("harness")
 
 
 def _memory_text():
@@ -223,7 +227,7 @@ def _env(hid):
     home = toolbox.home_dir(hid)
     if hid == "opencode":
         return {f"XDG_{k}_HOME": str(home / k.lower()) for k in ("CONFIG", "DATA", "STATE", "CACHE")}
-    if hid == "goose":
+    if hid in ("goose", "goose-desktop"):
         return {"GOOSE_PATH_ROOT": str(home), "GOOSE_TELEMETRY_ENABLED": "false"}
     if hid == "pi":
         return {"PI_CODING_AGENT_DIR": str(home), "PI_SKIP_VERSION_CHECK": "1"}
@@ -392,6 +396,14 @@ def launch(hid, model_pc, port, model_id, ctx=None, session=None, folder=None, p
     if session and not folder:
         folder = next((s.get("dir") for s in sessions() if s["harness"] == hid and s["id"] == session), None)
     cwd = resolve_dir(folder)
+    if h.get("gui"):  # a window app (Goose Desktop): no console, no harness_run wrapper (gui_ajan.py)
+        from . import gui_ajan
+        out = gui_ajan.launch(h, exe, m, base, ctx, cwd)
+        CFG["llm"]["harness"] = hid
+        _remember_dir(cwd)
+        _log_launch({"h": hid, "dir": str(cwd), "model": model_id, "profile": profile, "model_pc": model_pc,
+                     "ctx": ctx, "sid": None, "endpoint": base, "t": time.time()})
+        return out
     args, env = BUILDERS[hid](m, base, ctx, session)
     full_env = {**os.environ, **_env(hid), **env}
     for k in ("IKIZ_CONFIG", "IKIZ_LOG_DIR", "IKIZ_LLM_CHATS"):  # a test agent's paths must not leak into the app
@@ -616,7 +628,7 @@ def _list_sessions(limit=40):
     out = []
     readers = {"opencode": _opencode_db, "goose": _goose_db, "hermes": _hermes_db, "pi": lambda _: _pi_sessions()}
     for hid in IDS:
-        if not _exe(hid):
+        if hid not in readers or not _exe(hid):  # Goose Desktop lists its sessions in its own window
             continue
         try:
             try:
