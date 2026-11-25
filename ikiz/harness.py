@@ -398,7 +398,7 @@ def launch(hid, model_pc, port, model_id, ctx=None, session=None, folder=None, p
     cwd = resolve_dir(folder)
     if h.get("gui"):  # a window app (Goose Desktop): no console, no harness_run wrapper (gui_ajan.py)
         from . import gui_ajan
-        out = gui_ajan.launch(h, exe, m, base, ctx, cwd)
+        out = gui_ajan.launch(h, exe, m, base, ctx, cwd, model_pc)
         CFG["llm"]["harness"] = hid
         _remember_dir(cwd)
         _log_launch({"h": hid, "dir": str(cwd), "model": model_id, "profile": profile, "model_pc": model_pc,

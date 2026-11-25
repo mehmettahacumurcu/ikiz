@@ -39,7 +39,7 @@ Diğerleri neden seçilmedi:
    Her kopyanın dosya hash'leri `tools_hashes.json` ile denetlenir.
 3. Bir modelin **Başlat** düğmesine bas. Model hazır olunca Goose Desktop açılır. Ayarlar her açılışta yeniden yazılır:
    - model ve bağlam boyutu
-   - görsel destek (katalogda `vision` varsa)
+   - görsel destek: modelin sunucusu görsel dosyasıyla (`--mmproj`) açıldıysa. O PC'ye sorulamazsa katalogdaki `vision` alanına bakılır.
    - çalışma klasörü
    Konsol penceresi açılmaz.
 4. Başka bir modelle yeniden açarsan açık pencere kapanıp yeni modelle açılır. Oturumlar diskte kalır.
@@ -55,7 +55,7 @@ Hepsi `<ikiz>\tools\goose-desktop\home` altında (`config\`, `data\`, `electron\
 
 | Dosya | İçerik |
 |---|---|
-| `config\custom_providers\custom_ikiz.json` | ikiz'in llama-server'ına giden OpenAI uyumlu sağlayıcı: model adı, `context_limit`, `supports_vision`. Anahtar dosyada yok: `IKIZ_LLM_API_KEY` ortam değişkeniyle yalnızca sürece verilir. |
+| `config\custom_providers\custom_ikiz.json` | ikiz'in llama-server'ına giden OpenAI uyumlu sağlayıcı: model adı, `context_limit`, `supports_vision` (sunucu `--mmproj` ile açıksa). Anahtar dosyada yok: `IKIZ_LLM_API_KEY` ortam değişkeniyle yalnızca sürece verilir. |
 | `config\config.yaml` | `GOOSE_PROVIDER`, `GOOSE_MODEL`, telemetri kapalı. Kullanıcı arayüzden başka bir mod seçmediyse `GOOSE_MODE: smart_approve`. ikiz'in uzantıları: `ikiz`, `kariyer`, `cc-<ad>`. **Kullanıcının arayüzden eklediği uzantılar korunur.** |
 | `config\permission.yaml` | ikiz araçları ve Goose'un `shell` / `write` / `edit` araçları için "önce sor" ya da "her zaman izin ver". Kullanıcının başka araçlar için verdiği kararlar korunur. ikiz'in listesindekiler her açılışta yeniden yazılır. |
 | `config\skills\` | `ikiz\` (ikiz'in skill'leri), `claude-eklenti\` (Claude Code eklenti skill'leri), `claude-golge\` (aşağıya bak) |

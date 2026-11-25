@@ -5,7 +5,8 @@ servers and skills.
 Everything stays in <ikiz>\\tools\\goose-desktop\\home (GOOSE_PATH_ROOT for the agent, --user-data-dir for the
 Electron window), so a Goose the user installed is never touched. On every launch ikiz writes:
   - config/custom_providers/custom_ikiz.json: an OpenAI-compatible provider for the model's llama-server, with its
-    context size and supports_vision (the catalog's vision flag), so pasted images and screenshots reach the model
+    context size and supports_vision (the running server's own answer: started with --mmproj), so pasted images and
+    screenshots reach the model
   - config/config.yaml: provider, model, telemetry off; GOOSE_MODE smart_approve only when the user has not chosen a
     mode in the app; the extensions ikiz manages (ikiz = mcp_gui.py, kariyer, cc-<name> from Claude Code) are
     replaced, every other extension the user added in the app stays
@@ -209,11 +210,33 @@ def _extensions(m, base, exts_from_claude):
     return out
 
 
-def write_config(m, base, ctx):
-    """Writes the provider, config.yaml, permission.yaml and skills; returns the Claude Code sync report."""
+def server_vision(m, model_pc=""):
+    """Can the running server see images? Its own answer (started with --mmproj: the catalog's vision projector is
+    downloaded) from the PC that runs it; the catalog's vision flag only when that PC cannot be asked."""
     from . import harness
+    try:
+        if not model_pc or model_pc.lower() == CFG["name"].lower():
+            info = llm.server_info()
+        else:
+            import httpx
+
+            from .config import peer_by_name
+            p = peer_by_name(model_pc)
+            r = httpx.get(f"{p['url']}/api/llm", timeout=8,
+                          headers={"Authorization": f"Bearer {p.get('token') or CFG['token']}",
+                                   "X-Ikiz-Target": p["name"]})
+            info = r.json().get("server") or {}
+        if info.get("running") and info.get("model_id") in (None, m["id"]):
+            return bool(info.get("vision"))
+    except Exception:  # noqa: BLE001 - an older or unreachable agent: fall back to the catalog
+        pass
+    return harness._vision(m)
+
+
+def write_config(m, base, ctx, model_pc=""):
+    """Writes the provider, config.yaml, permission.yaml and skills; returns the Claude Code sync report."""
     cdir = config_dir()
-    vision = harness._vision(m)
+    vision = server_vision(m, model_pc)
     prov = cdir / "custom_providers"
     prov.mkdir(parents=True, exist_ok=True)
     (prov / f"{PROVIDER}.json").write_text(json.dumps(_provider(m, base, ctx, vision), ensure_ascii=False, indent=2),
@@ -289,11 +312,11 @@ def close(wait=8.0):
     return len(procs)
 
 
-def launch(h, exe, m, base, ctx, cwd):
+def launch(h, exe, m, base, ctx, cwd, model_pc=""):
     """Opens the window (no console) pointed at `base`; returns what harness.launch reports to the panel."""
     from . import harness, winfront
     closed = close()
-    report = write_config(m, base, ctx)
+    report = write_config(m, base, ctx, model_pc)
     env = {**os.environ, **harness._env(HID), **process_env(m, ctx)}
     for k in ("IKIZ_CONFIG", "IKIZ_LOG_DIR", "IKIZ_LLM_CHATS", "ELECTRON_RUN_AS_NODE"):
         env.pop(k, None)
