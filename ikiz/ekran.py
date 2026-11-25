@@ -365,7 +365,26 @@ function Info($e) {
 while (($line = [Console]::In.ReadLine()) -ne $null) {
   try {
     $q = $line | ConvertFrom-Json
-    if ($q.op -eq 'nokta') { $e = $AE::FromPoint((New-Object System.Windows.Point([double]$q.x, [double]$q.y))) }
+    if ($q.op -eq 'nokta') {
+      $pt = New-Object System.Windows.Point([double]$q.x, [double]$q.y)
+      $e = $AE::FromPoint($pt)
+      # WinUI pop-ups (Windows 11 Notepad's menus...) answer FromPoint with their host pane: take the smallest
+      # descendant under the point (the menu item itself)
+      if ($e -and $e.Current.ControlType -eq [System.Windows.Automation.ControlType]::Pane -and
+          ($e.Current.Name -eq '' -or $e.Current.Name -match 'Popup|Host|Island')) {
+        $best = $null; $area = [double]::MaxValue
+        $all = $e.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $n = 0
+        foreach ($c in $all) {
+          if ($n++ -gt 3000) { break }
+          $r = $c.Current.BoundingRectangle
+          if (-not $r.IsEmpty -and $r.Contains($pt) -and $r.Width * $r.Height -gt 0 -and $r.Width * $r.Height -lt $area) {
+            $best = $c; $area = $r.Width * $r.Height
+          }
+        }
+        if ($best) { $e = $best }
+      }
+    }
     else { $e = $AE::FocusedElement }
     if ($q.op -eq 'metin') {
       $t = $null
@@ -788,6 +807,8 @@ def _launched_window(before, names, timeout=10.0):
     time.sleep(0.5)
     with _Dpi():
         how = winfront.bring_to_front(hit[0])
+    _wait_idle(_real_pid(hit[0]), timeout=5.0)
+    time.sleep(1.0)  # store apps (and Windows 11 Notepad) finish their first layout after "idle"
     return {"title": hit[1], "front": bool(how)}
 
 
@@ -865,10 +886,29 @@ def ekran_kritik_tikla(x, y, neden, dugme="sol", oturum=""):
     return _click(s, key, x, y, dugme, False, True, str(neden))
 
 
+def _wait_idle(pid, timeout=3.0):
+    """Waits until the app takes input (WaitForInputIdle). Keys sent while an app is still starting come out garbled
+    (Windows 11 Notepad repeated characters: "Makinesi" -> "iiiinesi")."""
+    if not pid:
+        return
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.WaitForInputIdle.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    h = k32.OpenProcess(0x00100000 | 0x1000, False, int(pid))  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return
+    try:
+        user32.WaitForInputIdle(h, int(timeout * 1000))
+    finally:
+        k32.CloseHandle(h)
+
+
 def _check_typing(s, verb, text=None):
     with _Dpi():
         fg = _foreground()
     app = _allowed(s, fg, verb)
+    _wait_idle(fg.get("pid"))
     info = _uia.ask({"op": "odak"})
     why = sensitive_field(info)
     if why:
