@@ -143,7 +143,7 @@ Görsel desteklemeyen modelde, ayrıca harness'lerde, geçitte ve Claude'da resi
 | ikiz sohbeti | Sohbet kalıcı olarak işaretlenir. `ask_claude` ve hafızaya yazma engellenir; ancak kullanıcının kendi mesajı "hatırla / kaydet" ya da "Claude'a sor" diyorsa çalışır. Engelleme sohbette görünür. Günlük özetine modelin cevabı yazılmaz. |
 | Friday | Konuşma işaretlenir. Komut, uygulama açma, Deskflow, ses köprüsü, model başlatma/durdurma, Claude ve hafızaya yazma her seferinde sesli ya da panelden "evet" ister; "güvenli" komutlar da dahil. |
 | Claude (ikiz'in başlattığı çalışmalar) | Okuma yapan çalışmada ikiz araçları reddedilir: `run_command`, `write_file`, `edit_file`, `send_file`, `start_job`, `claude_run`, `notify` ve hafızaya yazma. |
-| Harness'ler | Okumadan sonra 30 dk boyunca `mcp_local` hafızaya yazmayı ve `ask_claude`'u reddeder. Harness'in kendi komut ve dosya araçları onaya bağlanır: opencode'da `permission: bash/edit/webfetch = ask`, Goose'ta `GOOSE_MODE=approve`, Hermes'te `approvals: manual`. pi'de okuma kapalıdır. |
+| Harness'ler | Okumadan sonra 30 dk boyunca ikiz MCP'si (`mcp_gui.py`, ekransız) hafızaya yazmayı, `ask_claude`/`ask_codex`'i, `run_command`, dosya yazma ve işleri reddeder. Harness'in kendi komut ve dosya araçları onaya bağlanır: opencode'da `permission: bash/edit/webfetch = ask`, Goose'ta `GOOSE_MODE=approve`, Hermes'te `approvals: manual`. pi'de okuma kapalıdır. |
 | Geçit | Terminal ve dosya araçları zaten kapalı. Hafızaya yazma 30 dk kilitlenir. Okuma araçları ayrı bir araç setidir. |
 
 - **Maskeleme:** Model bir şey görmeden önce şunlar `[GİZLİ: …]` olur:

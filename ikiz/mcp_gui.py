@@ -30,6 +30,9 @@ for _i, _a in enumerate(sys.argv[1:], 1):
         _k, _, _v = sys.argv[_i + 1].partition("=")
         os.environ[_k] = _v
 os.environ.setdefault("IKIZ_MCP_TOOLS", "all")
+# IKIZ_MCP_EKRAN=0: no ekran_* (computer-use) tools - the chat harnesses (opencode, Goose CLI, pi, Hermes) use this
+# server too, but controlling the screen belongs to the GUI agent and Friday
+SCREEN = os.environ.get("IKIZ_MCP_EKRAN", "1") != "0"
 
 import mcp_local  # noqa: E402 - configured by the environment set above
 import mcp.types as types  # noqa: E402
@@ -77,6 +80,8 @@ GUIDE = (
     "ekran_uygulama_izni ya da ekran_uygulama_ac ile kullanıcıdan izin al. Gönder, satın al, öde, sil gibi düğmeler "
     "için ekran_kritik_tikla (kullanıcı ayrıca onaylar). Parola, kart, PIN ve doğrulama kodlarını asla yazma. Kullanıcı "
     "o PC'de oyun oynuyorsa ekran kontrolü kapalıdır. Ayrıntı: ekran-kontrolu skill'i.")
+if not SCREEN:
+    GUIDE = GUIDE.split("\nEkran kontrolü")[0]
 
 
 def _annotate(t):
@@ -114,7 +119,8 @@ class Upstream:
                         init = await s.initialize()
                         self.instructions = init.instructions or ""
                         self.tools = [t for t in (await s.list_tools()).tools
-                                      if not t.name.startswith(LOCAL_PREFIXES)]
+                                      if not t.name.startswith(LOCAL_PREFIXES)
+                                      and (SCREEN or not t.name.startswith("ekran_"))]
                         self.error = ""
                         return
             except Exception as e:  # noqa: BLE001 - the agent may be restarting: retry, then serve what we have
@@ -169,6 +175,8 @@ def build():
             if name in local_names or mcp_local.mcp._tool_manager.get_tool(name):
                 return await _call_local(name, args)
             if name.startswith("ekran_"):
+                if not SCREEN:
+                    raise PermissionError("Ekran kontrolü bu uygulamada kapalı (yalnızca GUI ajanı ve Friday)")
                 args["oturum"] = SESSION
             r = await up.call(name, args)
             return types.CallToolResult(content=r.content, isError=r.isError)

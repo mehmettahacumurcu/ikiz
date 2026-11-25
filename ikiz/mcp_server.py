@@ -342,7 +342,8 @@ async def local_llm_ask(prompt: str, model: str = "", pc: str = "", system: str 
     thinking: off | low | medium | high (models without thinking ignore it). chat_id continues an earlier
     conversation (returned by the previous call); every exchange is saved in the panel's LLM chat history.
     If nothing runs you get ok=false with what can be started; then either ask the user or call again with
-    start_if_needed=true and model=<id from startable> (loading takes 20 s - 2 min; wait_sec caps the wait).
+    start_if_needed=true and model=<id from startable> (loading takes 20 s - 2 min; wait_sec caps the wait; if it
+    comes back still loading, check local_llm_status and ask again).
     Never stop a model the user is using without asking."""
     from . import llm_tools
     return await llm_tools.ask(prompt, model, pc, system, thinking, max_tokens, start_if_needed, profile, ctx,
@@ -350,10 +351,11 @@ async def local_llm_ask(prompt: str, model: str = "", pc: str = "", system: str 
 
 
 @mcp.tool()
-async def local_llm_start(model: str, profile: str = "", ctx: int = 0, wait_sec: int = 240) -> dict:
+async def local_llm_start(model: str, profile: str = "", ctx: int = 0, wait_sec: int = 90) -> dict:
     """Start a downloaded catalog model (ids from local_llm_status → startable). profile: e.g. "pc1", "pc2",
     "pc1+pc2" (default: the first usable one); ctx: context size (default: the profile's). Fails if that PC already
-    runs a model. Returns state ready, or loading when wait_sec ran out."""
+    runs a model. Returns state ready, or loading when wait_sec ran out (then check local_llm_status every ~30 s;
+    a cold start can take a few minutes). Keep wait_sec ≤ 90: longer calls can hit the MCP client's timeout."""
     from . import llm_tools
     return await llm_tools.start(model, profile, ctx, wait_sec, run=_caller_run())
 

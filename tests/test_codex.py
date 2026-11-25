@@ -80,6 +80,35 @@ class ChatConsultant(unittest.TestCase):
                                     {"role": "assistant", "author": "codex", "content": "cevap"}])
         self.assertIn("[Codex]: cevap", view[0]["content"])
 
+    def test_debate_asks_the_chosen_consultant(self):
+        """The debate loop must not lose the consultant (a loop variable once shadowed it: Codex debates asked Claude)."""
+        asked = []
+
+        async def fake_consult(who, prompt, settings=None, system=None):
+            asked.append(who)
+            return {"text": f"{who} cevabı", "model": who, "cost_usd": None, "seconds": 0.1}
+
+        async def fake_complete(*a, **kw):
+            yield {"t": "c", "d": "yerel cevap"}
+            yield {"t": "done", "stats": {}}
+
+        orig = (llm_chat._ask_consultant, llm_chat.complete, llm_chat._model_of)
+        llm_chat._ask_consultant, llm_chat.complete = fake_consult, fake_complete
+        llm_chat._model_of = lambda mid: {"id": mid, "name": "Test modeli"}
+        try:
+            cid = llm_chat.create("tartışma")["id"]
+
+            async def run():
+                return [ev async for ev in llm_chat.debate(cid, "konu", {"pc": "PC1", "model_id": "m"}, 1, "local",
+                                                           "sonnet", "", "", {}, who="codex")]
+            evs = asyncio.run(run())
+        finally:
+            llm_chat._ask_consultant, llm_chat.complete, llm_chat._model_of = orig
+        self.assertEqual(asked, ["codex"])
+        turn = [e for e in evs if e.get("t") == "turn" and e.get("who") == "claude"][0]
+        self.assertEqual((turn["by"], turn["name"]), ("codex", "Codex"))
+        self.assertEqual(llm_chat.get(cid)["messages"][-1]["author"], "codex")
+
     def test_setting_kept(self):
         conv = {}
         llm_chat._save_settings(conv, {"consultant": "codex", "other": 1})

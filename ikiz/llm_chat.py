@@ -762,8 +762,8 @@ async def debate(cid, topic, target, rounds=3, first="local", claude_model="sonn
             said.append(m)
     total_cost = 0.0
     for rnd in range(rounds):
-        for who in order:
-            if who == "local":
+        for side in order:  # "local" or "claude" (the consultant's side; `who` names the consultant)
+            if side == "local":
                 msg = {"id": _new_id(), "role": "assistant", "author": "local", "content": "", "reasoning": "",
                        "model": model_id, "model_name": name, "pc": target.get("pc"), "ts": time.time(),
                        "thinking": settings.get("thinking"), "round": rnd + 1}

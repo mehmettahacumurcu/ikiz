@@ -69,8 +69,12 @@ Listeye alınmayanlar:
 
   Bu yüzden kullanıcının `C:\llm\apps` altındaki ve profilindeki ayarları değişmez. Uygulamalar `~\llm-sohbet`
   klasöründe açılır.
-- **Claude'a danışma:** Her uygulamaya küçük bir MCP sunucusu (`ikiz/mcp_local.py`) eklenir. Yerel model
-  `ask_claude` aracıyla ikiz üzerinden Claude'a danışabilir. Token komut satırında görünmez; config.json'dan okunur.
+- **ikiz araçları:** Her uygulamaya `ikiz-claude` adlı bir MCP sunucusu eklenir (`ikiz/mcp_gui.py`, GUI ajanınınkiyle
+  aynı, ama ekran araçları olmadan: `IKIZ_MCP_EKRAN=0`). Yerel model onunla iki PC'yi yönetir: `list_pcs`,
+  `run_command` (pc=PC1/PC2), dosya okuma/yazma, işler, `local_llm_*`, `ask_claude` / `ask_codex`, `hafiza_*`, panel
+  izin veriyorsa `eposta_*` / `whatsapp_*`. E-posta/WhatsApp okunduktan sonra 30 dk komut, dosya yazma, Claude/Codex
+  ve hafızaya yazma reddedilir. (25 Kasım'a kadar uygulamalarda yalnızca `ask_claude` ve hafıza vardı.) Token komut
+  satırında görünmez; config.json'dan okunur.
   Not: bu uygulamaların kabuk araçları olduğu için yerel model dosyaları okuyabilir. Testte, MCP'siz kurulan Hermes
   aracı bulamayınca config dosyasını okuyup uç noktayı kendisi çağırdı. Bu, ajan uygulamalarının doğası.
 - **Oturumlar:** Sohbet sekmesinde "Sohbet uygulamalarındaki oturumlar" başlığı altında dört uygulamanın

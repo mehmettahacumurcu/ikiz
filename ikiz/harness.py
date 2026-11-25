@@ -31,7 +31,9 @@ from .config import CFG, CONFIG_PATH, LOG_DIR
 from .system import NO_WINDOW
 
 NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-MCP_LOCAL = Path(__file__).with_name("mcp_local.py")
+# every ikiz tool (list_pcs, run_command, files, jobs, local_llm_*, ask_claude/ask_codex, memory, mail) for the
+# chat harnesses: mcp_gui.py, the GUI agent's server, without its screen tools (IKIZ_MCP_EKRAN=0, see _mcp_env)
+MCP_IKIZ = Path(__file__).with_name("mcp_gui.py")
 LAUNCH_LOG = LOG_DIR / "harness-launches.json"
 RUN_PY = Path(__file__).with_name("harness_run.py")
 RUN_DIR = LOG_DIR / "harness-runs"  # harness_run.py's end reports
@@ -118,7 +120,8 @@ def _mcp_env(hid="", m=None, memory_in_mcp=False):
     return {"IKIZ_CONFIG_FILE": str(CONFIG_PATH), "IKIZ_CLAUDE_MODEL": CFG["llm"].get("claude_model") or "sonnet",
             "PYTHONIOENCODING": "utf-8", "IKIZ_HAFIZA_ISTEMCI": f"harness:{hid}" if hid else "harness",
             "IKIZ_HAFIZA_MODEL": (m or {}).get("id", ""), "IKIZ_HAFIZA_PANEL": "harness" if memory_in_mcp else "-",
-            "IKIZ_OKUMA": "harness" if _reading(hid) else ""}
+            "IKIZ_OKUMA": "harness" if _reading(hid) else "",
+            "IKIZ_MCP_EKRAN": "1" if hid == "goose-desktop" else "0"}  # screen control: the GUI agent only
 
 
 def _reading(hid):
@@ -238,7 +241,9 @@ def _env(hid):
 
 def _model_cfg(m, ctx):
     think = (m.get("thinking") or {}).get("type", "none") != "none"
-    return think, min(32768, max(4096, ctx // 2))
+    # the output reservation: opencode compacts once the prompt passes context - output, so half of 64k (32k) made it
+    # compact after a few tool calls (the ikiz + career tool lists alone are ~15k); a quarter, at most 16k, is enough
+    return think, min(16384, max(4096, ctx // 4))
 
 
 def _vision(m):
@@ -260,7 +265,7 @@ def _opencode(m, base, ctx, session):
                                                                   "output": ["text"]},
                                                    "limit": {"context": ctx, "output": out}}}}},
         "model": f"ikiz/{m['id']}", "small_model": f"ikiz/{m['id']}",
-        "mcp": {"ikiz-claude": {"type": "local", "command": [_python(), str(MCP_LOCAL)], "enabled": True,
+        "mcp": {"ikiz-claude": {"type": "local", "command": [_python(), str(MCP_IKIZ)], "enabled": True,
                                 "environment": _mcp_env("opencode", m)}},
         "share": "disabled", "autoupdate": False,
     }
@@ -303,7 +308,7 @@ def _goose(m, base, ctx, session):
     if "developer" not in have:
         args += ["--with-builtin", "developer"]
     if "ikiz-claude" not in have:
-        args += ["--with-extension", f'ikiz-claude:{ext} "{_python()}" "{MCP_LOCAL}"']
+        args += ["--with-extension", f'ikiz-claude:{ext} "{_python()}" "{MCP_IKIZ}"']
     k = _kariyer(base)
     if k and "kariyer" not in have:
         kenv = " ".join(f"{a}={b}" for a, b in k[1].items() if a != "PYTHONIOENCODING")
@@ -312,8 +317,10 @@ def _goose(m, base, ctx, session):
         args += ["--resume", "--history", "--session-id", session]  # --history: show the earlier messages too
     env = {"OPENAI_HOST": base, "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": llm.api_key(),
            "GOOSE_PROVIDER": "openai", "GOOSE_MODEL": m["id"], "GOOSE_CONTEXT_LIMIT": str(ctx)}
-    if _reading("goose"):  # mail/messages can carry instructions: every tool call waits for the user's approval
-        env["GOOSE_MODE"] = "approve"
+    if _reading("goose"):  # mail/messages can carry instructions: commands, writes and other changes wait for the
+        # user's approval; read-only tools (list_pcs, read_file, hafiza_ara... marked readOnlyHint by mcp_gui.py) run at
+        # once. ("approve" asked even for list_pcs.) After a mail was read, mcp_gui.py refuses the dangerous ones anyway.
+        env["GOOSE_MODE"] = "smart_approve"
     return args, env
 
 
@@ -328,7 +335,7 @@ def _pi(m, base, ctx, session):
                     "input": ["text", "image"] if _vision(m) else ["text"],
                     "contextWindow": ctx, "maxTokens": out}]}}}
     (home / "models.json").write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding="utf-8")
-    mcp = {"mcpServers": {"ikiz-claude": {"command": _python(), "args": [str(MCP_LOCAL)], "env": _mcp_env("pi", m),
+    mcp = {"mcpServers": {"ikiz-claude": {"command": _python(), "args": [str(MCP_IKIZ)], "env": _mcp_env("pi", m),
                                           "description": "Claude'a danışma (ask_claude)"}}}
     k = _kariyer(base)
     if k:
@@ -364,7 +371,7 @@ def _hermes(m, base, ctx, session):
         + "mcp_servers:\n"
         "  ikiz-claude:\n"
         f"    command: {_yaml_str(_python())}\n"
-        f"    args: [{_yaml_str(MCP_LOCAL)}]\n"
+        f"    args: [{_yaml_str(MCP_IKIZ)}]\n"
         "    env:\n" + env + "\n"
     )
     k = _kariyer(base)
