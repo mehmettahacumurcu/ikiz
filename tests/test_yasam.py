@@ -110,7 +110,9 @@ class Watchdog(unittest.TestCase):
         bekci._spawn = spawn
         self.assertEqual(bekci.run(), 0)
         self.assertEqual(self.calls[0][1:], ["-m", "ikiz"])
-        self.assertIn("ajan başladı", _tail())
+        # bekci's own log (setUp points it at _TMP); in a full run another test module may have imported
+        # ikiz.config first with a different IKIZ_LOG_DIR, so yasam.LOG can be elsewhere
+        self.assertIn("ajan başladı", (bekci.LOG_DIR / "yasam.log").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
