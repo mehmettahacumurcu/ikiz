@@ -85,6 +85,13 @@ class Notes(Base):
         with self.assertRaises(hafiza.MemoryError_):
             hafiza.delete("Index.md", SRC)
 
+    def test_found_by_the_title_given_to_write(self):
+        """A model passes back the title it wrote with ("test/not-1", saved as "Bilgi/test not-1.md")."""
+        r = hafiza.write("test/not-1", "geçici", "bilgi", [], None, SRC)
+        self.assertEqual(r["yol"], "Bilgi/test not-1.md")
+        self.assertEqual(hafiza.read("test/not-1")["yol"], "Bilgi/test not-1.md")
+        self.assertEqual(hafiza.delete("test/not-1", SRC)["yol"], "Bilgi/test not-1.md")
+
     def test_paths_stay_inside(self):
         hafiza.ensure_vault()
         secret = self.dir / ".env"

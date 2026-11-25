@@ -9,6 +9,7 @@ that a login exists, and leaves signing in to the user (`codex login`).
 """
 import asyncio
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -86,6 +87,11 @@ async def ask(prompt, system=CONSULT_SYSTEM, model=None, timeout=600, **_):
                f"çıkış kodu {proc.returncode}").strip()[-600:]
         if _is_auth_error(msg):
             raise PermissionError(NOT_LOGGED_IN)
+        if "usage limit" in msg.lower():  # the ChatGPT plan's quota, not an ikiz error
+            when = re.search(r"try again at ([^.\n]+)", msg)
+            raise RuntimeError("Codex kullanım sınırı doldu (ChatGPT planının kotası)"
+                               + (f"; yeniden deneme: {when.group(1).strip()}" if when else "")
+                               + ". O zamana kadar Claude'a danışılabilir.")
         raise RuntimeError(f"Codex cevap vermedi: {msg}")
     return {"text": answer, "model": model or "codex", "cost_usd": None, "seconds": round(time.time() - t0, 1)}
 

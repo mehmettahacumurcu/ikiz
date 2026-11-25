@@ -461,9 +461,13 @@ def _find(name_or_path):
     except MemoryError_:
         if "/" in s or "\\" in s:
             raise
-    want = fold(Path(s).stem if s.lower().endswith(".md") else s)
+    bare = s[:-3] if s.lower().endswith(".md") else s
+    # the title as written (models pass back the title they gave hafiza_yaz, e.g. "test/x", saved as "test x.md")
+    if not bare.strip(" ./\\"):
+        return None
+    wants = {fold(Path(bare).name), fold(title_to_name(bare))}
     for p in _notes():
-        if fold(p.stem) == want:
+        if fold(p.stem) in wants:
             return p
     return None
 

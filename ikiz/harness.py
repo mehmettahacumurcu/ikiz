@@ -304,7 +304,14 @@ def _goose(m, base, ctx, session):
     have = _goose_session_exts(session) if session else set()
     if have is None:  # unreadable store: a builtin given twice is harmless, a named extension is not
         have = {"ikiz-claude"}
-    args = ["session", "--provider", "openai", "--model", m["id"]]
+    # the same declarative provider as the GUI agent (gui_ajan.py): Goose's plain "openai" provider does not know a
+    # local model can see, so read_image / pasted images never reached it; supports_vision fixes that
+    from . import gui_ajan
+    prov = toolbox.home_dir("goose") / "config" / "custom_providers"
+    prov.mkdir(parents=True, exist_ok=True)
+    (prov / f"{gui_ajan.PROVIDER}.json").write_text(
+        json.dumps(gui_ajan._provider(m, base, ctx, _vision(m)), ensure_ascii=False, indent=2), encoding="utf-8")
+    args = ["session", "--provider", gui_ajan.PROVIDER, "--model", m["id"]]
     if "developer" not in have:
         args += ["--with-builtin", "developer"]
     if "ikiz-claude" not in have:
@@ -315,8 +322,8 @@ def _goose(m, base, ctx, session):
         args += ["--with-extension", f'kariyer:{kenv} "{k[0][0]}" "{k[0][1]}"']
     if session:
         args += ["--resume", "--history", "--session-id", session]  # --history: show the earlier messages too
-    env = {"OPENAI_HOST": base, "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": llm.api_key(),
-           "GOOSE_PROVIDER": "openai", "GOOSE_MODEL": m["id"], "GOOSE_CONTEXT_LIMIT": str(ctx)}
+    env = {gui_ajan.KEY_ENV: llm.api_key(), "GOOSE_PROVIDER": gui_ajan.PROVIDER, "GOOSE_MODEL": m["id"],
+           "GOOSE_CONTEXT_LIMIT": str(ctx)}
     if _reading("goose"):  # mail/messages can carry instructions: commands, writes and other changes wait for the
         # user's approval; read-only tools (list_pcs, read_file, hafiza_ara... marked readOnlyHint by mcp_gui.py) run at
         # once. ("approve" asked even for list_pcs.) After a mail was read, mcp_gui.py refuses the dangerous ones anyway.
@@ -368,6 +375,9 @@ def _hermes(m, base, ctx, session):
         + (f"agent:\n  environment_hint: {_yaml_str(mem)}\n" if mem else "")
         # mail/messages can carry instructions: Hermes asks before its dangerous commands
         + ("approvals:\n  mode: manual\n" if _reading("hermes") else "")
+        # Hermes hides MCP tools behind tool_search/tool_call once their schemas pass 10% of the context: the ikiz and
+        # career tools always did at 64k, and local models then used Hermes' own memory instead of hafiza_*
+        + "tools:\n  tool_search:\n    enabled: auto\n    threshold_pct: 40\n"
         + "mcp_servers:\n"
         "  ikiz-claude:\n"
         f"    command: {_yaml_str(_python())}\n"

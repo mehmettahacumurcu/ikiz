@@ -70,6 +70,24 @@ class Codex(unittest.TestCase):
         self.assertIn("Hangi sayı?", FakeProc.seen["stdin"])
         self.assertFalse(any(llm_codex.WORK_DIR.glob("cevap-*")))  # the answer file is removed
 
+    def test_usage_limit_message(self):
+        class Limited(FakeProc):
+            def communicate(self, data):
+                self.returncode = 1
+                return b"", ("ERROR: You've hit your usage limit. Upgrade to Pro, or try again at Nov 26th, "
+                             "2026 12:08 AM.").encode()
+        llm_codex.subprocess.Popen = Limited
+        home = _TMP / "codex-home"
+        home.mkdir(exist_ok=True)
+        (home / "auth.json").write_text("{}")
+        try:
+            with self.assertRaises(RuntimeError) as cm:
+                asyncio.run(llm_codex.ask("soru"))
+        finally:
+            (home / "auth.json").unlink()
+        self.assertIn("kullanım sınırı", str(cm.exception))
+        self.assertIn("Nov 26th, 2026 12:08 AM", str(cm.exception))
+
 
 class ChatConsultant(unittest.TestCase):
     def test_tool_and_labels(self):
