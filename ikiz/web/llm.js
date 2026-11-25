@@ -157,7 +157,8 @@ function llmRenderRunning() {
 }
 
 /* ---------- Kurulum ---------- */
-const TOOL_ORDER = ["llama", "llama-inkling", "opencode", "goose", "pi", "hermes", "hermes-wa", "node", "uv"];
+const TOOL_ORDER = ["llama", "llama-inkling", "opencode", "goose", "goose-desktop", "pi", "hermes", "hermes-wa", "codex",
+  "node", "uv"];
 
 function llmToolRow(pc, t) {
   const j = t.job || {};
@@ -234,7 +235,9 @@ async function llmSetupAct(pc, act) {
   const m = mach(pc), l = S.llm[pc];
   try {
     if (act === "setup") {
-      const r = await post(m, "/api/llm/setup", {});
+      // every tool the list shows as missing (the agent's own default is a shorter list)
+      const tools = TOOL_ORDER.filter((id) => l.tools?.[id] && !l.tools[id].ok);
+      const r = await post(m, "/api/llm/setup", tools.length ? { tools } : {});
       toast("Kurulum başladı", `${pc}: ${(r.installing || []).join(", ")}`, "info", m);
       L.harness[pc] = null;
     } else if (act === "restore") {
