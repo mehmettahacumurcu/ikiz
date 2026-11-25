@@ -189,7 +189,11 @@ Her PC'nin ikiz ajanında çalışır. `pc` ile hedef seçilir. Claude Code da a
       - yazma 4 ms yerine 20 ms aralıkla
       - Boşluk, Enter ve Tab gerçek tuş olarak
       - `ekran_yaz` yazdıktan sonra alanın metnini UI Automation ile okuyup `dogrulandi: true/false` döndürüyor; tutmazsa alandaki metni gösteriyor
-    - Masaüstünde yeniden denenmedi.
+  - Dördüncü deneme (502481e; yalnızca yazma; araçlar test ajanı üzerinden, modelsiz):
+    - `ekran_uygulama_ac` → `ekran_pencere_sec` → iki `ekran_yaz`.
+    - "Merhaba, ben ikiz GUI ajanı. Bu bir test." ve "Çalışkan öğretmen ılık süte şeker koydu: ĞÜŞİÖÇ ğüşıöç." birebir yazıldı (97 karakter).
+    - İkisinde de `dogrulandi: true`.
+    - Not Defteri kaydedilmeden kapatıldı.
 
 ## Kullanıcının yapacakları
 
