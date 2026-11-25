@@ -37,6 +37,7 @@ async function okLoad() {
       OK.info = await api(o, "/api/okuma", { timeout: 8000 });
     }
     OK.wa = OK.info.whatsapp;
+    OK.digest = OK.info.eposta?.kurulu ? (await api(okOwner(), "/api/okuma/eposta/ozet").catch(() => ({}))).ozet : null;
     OK.access = await api(okOwner(), "/api/okuma/erisim?limit=60").catch(() => []);
   } catch (e) {
     OK.err = e.status === 404 ? "Bu PC'nin ikiz sürümünde bu özellik yok (güncelle)" : e.message;
@@ -59,26 +60,75 @@ async function okDo(path, body, msg) {
   catch (e) { toast("E-posta / WhatsApp", e.message, "error", okOwner()); return null; }
 }
 
+function okMailList(rows) {
+  if (!rows?.length) return `<div class="faint small">Gelen kutusu boş.</div>`;
+  return `<table class="hz-tbl small"><tbody>${rows.map((r) => `<tr><td class="mono">${esc(r.tarih || "")}</td><td>${esc(r.gonderen || "")}</td><td>${esc(r.konu || "")}</td></tr>`).join("")}</tbody></table>`;
+}
+
 function okMail() {
   const box = $("#ok-mail");
   const e = OK.info?.eposta;
   if (!e) { box.innerHTML = `<h2 style="margin-top:0">E-posta</h2><div class="empty">${esc(OK.err || "Yükleniyor…")}</div>`; return; }
+  const owner = okOwner();
+  const remote = owner && !owner.self;  // the browser's panel is another PC's: the password crosses the home network
+  const dg = OK.digest;
+  const groups = { onemli: "Önemli", yanit_bekleyen: "Yanıt bekleyen", is_staj: "İş / staj" };
   box.innerHTML = `<h2 style="margin-top:0">E-posta (Gmail)</h2>
-    <div class="kv"><span>Durum</span><span>${e.kurulu ? `<b class="ok">bağlı</b> · ${esc(e.adres)}${e.sahte ? " (sahte test verisi)" : ""}` : "kurulmamış"}</span>
+    <div class="kv"><span>Durum</span><span>${e.kurulu ? `<b class="ok">bağlı</b> · ${esc(e.adres)}${e.sahte ? " (sahte test verisi)" : ""}` : "bağlı değil"}</span>
       <span>Şifre</span><span>Kariyer asistanıyla ortak tek uygulama şifresi (Kimlik Bilgisi Yöneticisi: kariyer-asistani-gmail)${e.kaynak === "kariyer-asistani" ? " · kariyer asistanının kurulumundan" : ""}</span>
       <span>Erişim</span><span>IMAP, salt okunur (EXAMINE + BODY.PEEK): okunmamış e-postalar okunmamış kalır</span></div>
     <ol class="small muted" style="margin:10px 0 6px 18px;padding:0">
-      <li>Google hesabında 2 adımlı doğrulama açık olsun.</li>
-      <li><a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a> adresinde "ikiz" adlı bir uygulama şifresi oluştur.</li>
-      <li>Aşağıdaki düğme ${esc(OK.owner)}'nin ekranında bir pencere açar; adresi ve şifreyi oraya yaz. Şifre yalnızca Windows Kimlik Bilgisi Yöneticisi'ne gider; ikiz onu görmez, kaydetmez, loglamaz.</li>
+      <li>Google hesabında <a href="https://myaccount.google.com/signinoptions/twosv" target="_blank" rel="noopener">2 adımlı doğrulama</a> açık olsun.</li>
+      <li><a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener">myaccount.google.com/apppasswords</a> → ad: "ikiz" → Oluştur. Çıkan 16 harfli şifreyi kopyala.</li>
+      <li>Gmail → Ayarlar → Tüm ayarlar → Yönlendirme ve POP/IMAP → IMAP etkin olsun.</li>
+      <li>Adresi ve şifreyi aşağıya yazıp <b>Bağlan</b>'a bas. Şifre yalnızca ${esc(OK.owner)}'nin Windows Kimlik Bilgisi Yöneticisi'ne gider; ikiz onu göstermez, dosyaya yazmaz, loglamaz.</li>
     </ol>
-    <div class="row"><button class="primary sm" id="ok-mail-kur">Kurulum penceresini aç (${esc(OK.owner)})</button>
+    <form id="ok-mail-form" class="row" autocomplete="off" onsubmit="return false">
+      <input id="ok-mail-adres" type="email" placeholder="adres@gmail.com" value="${esc(e.sahte ? "" : e.adres || "")}" style="min-width:220px" autocomplete="off">
+      <input id="ok-mail-sifre" type="password" placeholder="${e.kurulu ? "uygulama şifresi (boş: kayıtlı olan)" : "uygulama şifresi"}" style="min-width:200px" autocomplete="new-password">
+      <button class="primary sm" id="ok-mail-bagla">Bağlan</button>
+      ${e.kurulu ? `<button class="sm" id="ok-mail-test">Test et (son 5 e-posta)</button>` : ""}
+    </form>
+    ${remote ? `<div class="small warntxt" style="margin-top:4px">Bu paneli ${esc(owner.name)} dışındaki bir cihazdan açtın: şifre ev ağında ${esc(owner.name)}'ye şifrelenmemiş HTTP ile gider. İstersen bu formu ${esc(owner.name)}'nin kendi panelinden doldur ya da <a href="#" id="ok-mail-kur">${esc(owner.name)}'nin ekranında kurulum penceresi aç</a>.</div>` : ""}
+    <div id="ok-mail-out" style="margin-top:8px">${OK.mailTest ? okMailList(OK.mailTest) : ""}</div>
+    ${e.kurulu ? `<div class="row" style="margin-top:8px"><b class="small">Günlük özet</b><span class="faint small">${dg ? `${esc(dg.zaman)} · ${dg.adet} e-posta · ${dg.onemli.length} önemli · ${dg.yanit_bekleyen.length} yanıt bekliyor · ${dg.is_staj.length} iş/staj` : "her gün 08:30'dan sonra kendiliğinden hazırlanır"}</span><span class="spacer"></span><button class="sm" id="ok-mail-ozet">Şimdi özetle</button></div>
+      ${dg ? `<details class="small"><summary>Özeti göster</summary>${Object.keys(groups).map((k) => dg[k].length ? `<div style="margin-top:6px"><b>${groups[k]}</b>${okMailList(dg[k])}</div>` : "").join("")}</details>` : ""}` : ""}
+    <div class="row" style="margin-top:8px"><span class="spacer"></span>
       ${e.kurulu && !e.sahte ? `<button class="sm danger" id="ok-mail-del">Bağlantıyı kaldır</button>` : ""}</div>`;
-  $("#ok-mail-kur").onclick = () => okDo("/api/okuma/eposta/kur", {}, "Kurulum penceresi açıldı");
+  const out = $("#ok-mail-out");
+  $("#ok-mail-bagla").onclick = async () => {
+    const adres = $("#ok-mail-adres").value.trim(), pw = $("#ok-mail-sifre");
+    if (!adres) { toast("E-posta", "Adresi yaz", "warn"); return; }
+    $("#ok-mail-bagla").disabled = true;
+    out.innerHTML = `<div class="faint small">Deneniyor (salt okunur giriş)…</div>`;
+    let r = null;
+    try { r = await post(owner, "/api/okuma/eposta/bagla", { adres, sifre: pw.value }); }
+    catch (err) { out.innerHTML = `<div class="errtxt small">${esc(err.message)}</div>`; }
+    finally { pw.value = ""; if ($("#ok-mail-bagla")) $("#ok-mail-bagla").disabled = false; }
+    if (!r) return;
+    OK.mailTest = r.son;
+    toast("E-posta bağlandı", `${r.adres}${r.kariyer ? " · kariyer asistanı da aynı bağlantıyı kullanacak" : ""}`, "success", owner);
+    await okLoad();
+  };
+  if ($("#ok-mail-test")) $("#ok-mail-test").onclick = async () => {
+    out.innerHTML = `<div class="faint small">Okunuyor…</div>`;
+    try { OK.mailTest = (await post(owner, "/api/okuma/eposta/test")).son; out.innerHTML = okMailList(OK.mailTest); }
+    catch (err) { out.innerHTML = `<div class="errtxt small">${esc(err.message)}</div>`; }
+  };
+  if ($("#ok-mail-ozet")) $("#ok-mail-ozet").onclick = async () => {
+    const r = await okDo("/api/okuma/eposta/ozet", {}, "E-posta özeti hazırlandı");
+    if (r) { OK.digest = r.ozet; okMail(); }
+  };
+  if ($("#ok-mail-kur")) $("#ok-mail-kur").onclick = (ev) => { ev.preventDefault(); okDo("/api/okuma/eposta/kur", {}, "Kurulum penceresi açıldı"); };
   if ($("#ok-mail-del")) $("#ok-mail-del").onclick = async () => {
     if (!confirm("ikiz e-postayı okumayı bıraksın mı? (Ortak uygulama şifresi kariyer asistanı için yerinde kalır.)")) return;
-    await okDo("/api/okuma/eposta/kaldir", {}, "E-posta bağlantısı kaldırıldı"); okLoad();
+    await okDo("/api/okuma/eposta/kaldir", {}, "E-posta bağlantısı kaldırıldı"); OK.mailTest = null; okLoad();
   };
+}
+
+function okWaList(rows) {
+  if (!rows?.length) return `<div class="faint small">Henüz sohbet kaydedilmedi (eşleştikten sonra geçmiş birkaç dakikada gelir).</div>`;
+  return `<table class="hz-tbl small"><tbody>${rows.map((r) => `<tr><td>${esc(r.sohbet)}${r.grup ? ' <span class="chip">grup</span>' : ""}</td><td class="mono">${esc(r.son_mesaj || "")}</td><td class="faint">${r.mesaj_adet} mesaj</td></tr>`).join("")}</tbody></table>`;
 }
 
 const OK_WA_STATE = { kapali: "kapalı", baslatiliyor: "başlatılıyor…", qr: "QR bekleniyor", baglaniyor: "yeniden bağlanıyor…", bagli: "bağlı", hata: "hata" };
@@ -92,21 +142,28 @@ function okWa() {
     <div class="banner err"><span>⚠ ${esc(w.risk)}</span></div>
     <div class="kv" style="margin-top:8px"><span>Durum</span><span><b>${esc(OK_WA_STATE[w.durum] || w.durum)}</b>${w.kullanici?.ad ? " · " + esc(w.kullanici.ad) : ""}${w.hata ? ` · <span class="errtxt">${esc(w.hata)}</span>` : ""}</span>
       <span>Veri</span><span class="mono">${esc(w.klasor)} · ${size}${w.mesaj_adet != null ? ` · ${w.sohbet_adet} sohbet, ${w.mesaj_adet} mesaj` : ""}</span>
-      <span>Cihaz</span><span>${w.eslesmis ? "eşleşmiş (ayrı bir bağlı cihaz; geçidin WhatsApp bağlantısından bağımsız)" : "eşleşmemiş"}</span></div>
+      <span>Cihaz</span><span>${w.eslesmis ? "eşleşmiş (ayrı bir bağlı cihaz; geçidin WhatsApp bağlantısından bağımsız)" : "eşleşmemiş"}</span>
+      <span>Köprü</span><span>${w.kurulu ? `<b class="ok">kurulu</b> (Node.js + Baileys, sürümü sabit): yalnızca QR okutmak kaldı` : "kurulu değil: önce 'Gerekenleri kur'"}</span></div>
     ${w.durum === "qr" ? `<div class="ok-qr">${w.qr_svg || `<div class="small muted">${esc(w.qr_hata || "")}<br><span class="mono">${esc(w.qr)}</span></div>`}
       <div class="small muted">Telefonda WhatsApp → Ayarlar → Bağlı cihazlar → Cihaz bağla ile bu kodu okut.</div></div>` : ""}
     <label class="switch" style="margin:10px 0"><input type="checkbox" id="ok-wa-risk" ${w.eslesmis ? "checked disabled" : ""}><i></i>Riski okudum, kabul ediyorum</label>
     <div class="row">
       ${w.calisiyor ? `<button class="sm" id="ok-wa-stop">Durdur</button>` : `<button class="primary sm" id="ok-wa-start">${w.eslesmis ? "Başlat" : "Eşleştir (QR)"}</button>`}
-      <button class="sm" id="ok-wa-kur" title="Node.js ve Baileys (geçidin de kullandığı, sürümü sabit paket) bu PC'de yoksa kurar">Gerekenleri kur</button>
+      ${w.kurulu ? "" : `<button class="sm" id="ok-wa-kur" title="Node.js ve Baileys (geçidin de kullandığı, sürümü sabit paket) bu PC'de yoksa kurar">Gerekenleri kur</button>`}
+      ${w.eslesmis ? `<button class="sm" id="ok-wa-test">Test et (son 5 sohbet)</button>` : ""}
       <span class="spacer"></span>
-      ${w.var ? `<button class="sm danger" id="ok-wa-del">Bağlantıyı kopar ve veriyi sil</button>` : ""}</div>`;
+      ${w.var ? `<button class="sm danger" id="ok-wa-del">Bağlantıyı kopar ve veriyi sil</button>` : ""}</div>
+    <div id="ok-wa-out" style="margin-top:8px">${OK.waTest ? okWaList(OK.waTest) : ""}</div>`;
   if ($("#ok-wa-start")) $("#ok-wa-start").onclick = async () => {
     if (!$("#ok-wa-risk").checked) { toast("WhatsApp", "Önce riski okuyup kabul et", "warn"); return; }
     if (await okDo("/api/okuma/whatsapp/baslat")) { await okLoadWa(); okWa(); }
   };
   if ($("#ok-wa-stop")) $("#ok-wa-stop").onclick = async () => { await okDo("/api/okuma/whatsapp/durdur"); await okLoadWa(); okWa(); };
-  $("#ok-wa-kur").onclick = () => okDo("/api/okuma/whatsapp/kur", {}, "Node.js ve Baileys kuruluyor");
+  if ($("#ok-wa-kur")) $("#ok-wa-kur").onclick = () => okDo("/api/okuma/whatsapp/kur", {}, "Node.js ve Baileys kuruluyor");
+  if ($("#ok-wa-test")) $("#ok-wa-test").onclick = async () => {
+    try { OK.waTest = (await post(okOwner(), "/api/okuma/whatsapp/test")).sohbetler; $("#ok-wa-out").innerHTML = okWaList(OK.waTest); }
+    catch (err) { $("#ok-wa-out").innerHTML = `<div class="errtxt small">${esc(err.message)}</div>`; }
+  };
   if ($("#ok-wa-del")) $("#ok-wa-del").onclick = async () => {
     if (!confirm(`Bu bağlı cihaz WhatsApp'tan çıkarılacak ve ${w.klasor} klasörü (${size}) silinecek. Geri alınamaz. Devam?`)) return;
     if (await okDo("/api/okuma/whatsapp/sil", { onay: true }, "WhatsApp bağlantısı koparıldı, veri silindi")) { await okLoadWa(); okWa(); }

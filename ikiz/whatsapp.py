@@ -10,6 +10,7 @@ IKIZ_WHATSAPP_KLASOR overrides it (tests). Inside: oturum\\ (the device's login 
 
 Unofficial WhatsApp clients are against WhatsApp's terms; the number can be banned. The panel and the docs say so.
 """
+import contextlib
 import json
 import os
 import shutil
@@ -46,13 +47,19 @@ def _fold(s):
 
 # ---- reading (the tools) -------------------------------------------------------------------------------
 
+@contextlib.contextmanager
 def _db():
+    """A read-only connection, closed after use (an open one keeps the file locked on Windows: "unlink and delete"
+    could not remove the folder)."""
     p = folder() / "mesajlar.db"
     if not p.exists():
         raise ReadError("WhatsApp bağlı değil (panel: E-posta / WhatsApp → WhatsApp → Eşleştir).")
     con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True, timeout=5)
     con.row_factory = sqlite3.Row
-    return con
+    try:
+        yield con
+    finally:
+        con.close()
 
 
 def _when(ts):
@@ -157,6 +164,25 @@ def _runtime():
         raise ReadError("WhatsApp köprüsü için Node.js ve Baileys gerekli: panelde 'Gerekenleri kur' "
                         "(LLM → Kurulum'daki node ve hermes-wa araçları).")
     return node, mods
+
+
+def ready():
+    """Node.js and Baileys are installed (pinned): only the QR is left for the user."""
+    try:
+        _runtime()
+        return True
+    except ReadError:
+        return False
+
+
+def qr_svg(data):
+    """The pairing QR as SVG (segno, pure Python; no image library)."""
+    import io
+
+    import segno
+    buf = io.BytesIO()
+    segno.make(data, error="m").save(buf, kind="svg", scale=6, border=2, dark="#000", light="#fff")
+    return buf.getvalue().decode("utf-8")
 
 
 def install_needs():
@@ -275,7 +301,7 @@ def _size(d):
 def status():
     d = folder()
     info = {**state, "klasor": str(d), "var": d.exists(), "boyut": _size(d) if d.exists() else 0,
-            "eslesmis": paired(), "calisiyor": running(), "risk": RISK}
+            "eslesmis": paired(), "calisiyor": running(), "risk": RISK, "kurulu": ready()}
     if (d / "mesajlar.db").exists():
         try:
             with _db() as con:

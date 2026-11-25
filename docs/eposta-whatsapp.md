@@ -13,6 +13,26 @@ Veri tek PC'de, varsayılan olarak **PC2**'de kalır; diğer PC'ler ikiz üzerin
 
 ## Kullanıcının yapacakları
 
+### En kısa yol (hazırlık bitti; sana kalan bu)
+
+Panel → **E-posta / WhatsApp** (veri PC2'de):
+
+**Gmail (~3 dk):**
+1. Kartın içindeki **myaccount.google.com/apppasswords** linki → ad: "ikiz" → **Oluştur** → 16 harfli şifreyi kopyala. 2 adımlı doğrulama kapalıysa Google önce onu ister.
+2. Gmail'de IMAP açık değilse: Ayarlar → Tüm ayarlar → Yönlendirme ve POP/IMAP → IMAP etkin.
+3. Kartta adresini ve şifreyi yaz → **Bağlan**. Son 5 e-postanın başlığı görünürse tamam.
+4. Hepsi kendiliğinden başlar:
+   - kariyer asistanının başvuru takibi (aynı şifre)
+   - her gün 08:30'dan sonra günlük özet
+   - modellerin e-posta araçları
+
+**WhatsApp (~2 dk):**
+1. Kırmızı uyarıyı oku. Kabul ediyorsan **"Riski okudum, kabul ediyorum"** kutusunu işaretle. Kutu varsayılan olarak işaretsiz.
+2. **Eşleştir (QR)** → telefonda WhatsApp → Ayarlar → Bağlı cihazlar → Cihaz bağla → paneldeki QR'ı okut.
+3. Birkaç dakika sonra **Test et (son 5 sohbet)**. Sohbetler görünürse tamam.
+
+Köprü (Node.js + Baileys) PC2'ye önceden kuruldu, ek kurulum gerekmez. Vazgeçersen **Bağlantıyı kopar ve veriyi sil**.
+
 ### 1) Gmail (bir kez, PC2'de; kariyer asistanıyla ortak)
 
 **Tek şifre:** ikiz ile kariyer asistanı (`C:\kariyer-asistani`, Gmail'den başvuru e-postalarını tarar) aynı uygulama şifresini kullanır. Şifre, kariyer asistanının python-keyring girdisinde durur: Windows Kimlik Bilgisi Yöneticisi'nde hedef `kariyer-asistani-gmail`, kullanıcı adı Gmail adresin. ikiz bu girdiyi python-keyring'in biçimiyle (UTF-16, aynı hedef adı) okuyup yazar.
@@ -22,16 +42,29 @@ Veri tek PC'de, varsayılan olarak **PC2**'de kalır; diğer PC'ler ikiz üzerin
 1. Google hesabında **2 adımlı doğrulama** açık olmalı.
 2. https://myaccount.google.com/apppasswords adresinde **"ikiz"** adlı bir uygulama şifresi oluştur (16 harf).
 3. Gmail → Ayarlar → Tüm ayarlar → **Yönlendirme ve POP/IMAP** → IMAP açık olmalı.
-4. Panel → E-posta / WhatsApp → **Kurulum penceresini aç (PC2)**. PC2'nin ekranında bir pencere açılır; adresini ve uygulama şifresini oraya yaz.
-   - Aynı pencereyi elle açmak için PC2'de, ikiz klasöründe şunu çalıştır:
+4. Panel → E-posta / WhatsApp → E-posta kartında adresini ve uygulama şifresini yaz → **Bağlan**.
+   - Şifre alanı maskelidir. Gönderildikten sonra alan boşaltılır.
+   - ikiz salt okunur bir test girişi yapar, şifreyi ortak Kimlik Bilgisi Yöneticisi girdisine yazar ve son 5 e-postanın başlığını gösterir.
+   - Şifre cevapta, dosyalarda ya da loglarda yer almaz (`scripts/hazirlik_e2e.py` bunu denetler).
+   - Şifre alanı boş bırakılırsa o adres için kayıtlı şifre kullanılır.
+   - **Test et (son 5 e-posta)** bağlantıyı istediğin zaman yeniden dener.
+   - Paneli PC2 dışındaki bir cihazdan açtıysan şifre ev ağında PC2'ye şifrelenmemiş HTTP ile gider. Panel bunu yazar. İstersen formu PC2'nin kendi panelinden doldur ya da **PC2'nin ekranında kurulum penceresi aç** bağlantısını kullan; o pencere şifreyi `getpass` ile ekranda okur.
+   - Konsol penceresini elle açmak için PC2'de, ikiz klasöründe şunu çalıştır:
      ```powershell
      uv run python -m ikiz.eposta_kur
      ```
-   - Şifre ekranda görünmez (`getpass`). Salt okunur bir test girişiyle denenir. Yalnızca **Windows Kimlik Bilgisi Yöneticisi**'ne yazılır (ortak hedef `kariyer-asistani-gmail`). ikiz onu göstermez, bir dosyaya yazmaz, loglamaz. Adres `<ikiz>\eposta.json`'da durur.
+   - Konsolda şifre ekranda görünmez (`getpass`). Salt okunur bir test girişiyle denenir. Yalnızca **Windows Kimlik Bilgisi Yöneticisi**'ne yazılır (ortak hedef `kariyer-asistani-gmail`). ikiz onu göstermez, bir dosyaya yazmaz, loglamaz. Adres `<ikiz>\eposta.json`'da durur.
 5. Kaldırmak için panelde **Bağlantıyı kaldır**'a bas ya da `uv run python -m ikiz.eposta_kur --kaldir` çalıştır.
    - Bu yalnızca ikiz'in okumasını kapatır; ortak şifre kariyer asistanı için yerinde kalır.
    - Şifreyi de silmek için: `uv run python -m ikiz.eposta_kur --kaldir --sifreyi-sil`. Kariyer asistanı da okuyamaz olur.
    - Uygulama şifresini Google hesabından da silebilirsin.
+
+**Bağlanınca kendiliğinden çalışanlar:**
+- **Başvuru takibi:** Kariyer asistanının `gmail.json`'u yoksa ya da aynı adresi içeriyorsa adres oraya da yazılır. Kariyer asistanı aynı şifre girdisini okur ve kendi taramasında başvuru e-postalarını bulur.
+- **Günlük özet:** PC2'deki ikiz ajanı her gün `okuma.eposta.ozet_saat`'ten (varsayılan `"08:30"`) sonra o günün e-postalarını gruplar: önemli, yanıt bekleyen, iş/staj. Panele bir bildirim düşer ve özet E-posta kartında görünür (**Özeti göster**).
+  - Özet yalnızca PC2'nin `logs\eposta-ozet.json` dosyasında durur; hafızaya ya da başka bir yere yazılmaz.
+  - **Şimdi özetle** bunu hemen yapar.
+  - Kapatmak için `config.json` → `"okuma": {"eposta": {"ozet_saat": "kapali"}}`.
 
 OAuth yerine uygulama şifresi seçildi. Nedenler:
 - Kariyer asistanının denenmiş yolu da bu.
@@ -42,9 +75,11 @@ OAuth yerine uygulama şifresi seçildi. Nedenler:
 
 > ⚠ **Risk.** WhatsApp'ın resmi olmayan istemcileri (bu köprü de öyle) **WhatsApp kullanım şartlarına aykırıdır**; WhatsApp numaranı geçici ya da kalıcı olarak **yasaklayabilir**. Köprü yalnızca okur: mesaj, okundu bilgisi ya da "çevrimiçi" sinyali göndermez. Yine de risk tamamen ortadan kalkmaz. Bağlamadan önce bunu kabul et.
 
-1. Panel → E-posta / WhatsApp → WhatsApp → **Gerekenleri kur**. PC2'de yoksa Node.js ve Baileys kurulur; ikisi de ikiz'in sürümü sabit ve hash'le doğrulanmış paketleri (geçidin de kullandığı).
+1. Köprü PC2'ye **önceden kuruldu** (2026-11-25): Node.js v26.13.1 ve Baileys (`hermes-wa`, npm kilit dosyasıyla, hash denetimli). Kartta "Köprü: kurulu" yazar. Başka bir PC'de veri tutulacaksa orada **Gerekenleri kur** düğmesi görünür; aynı paketleri kurar.
 2. **"Riski okudum, kabul ediyorum"** kutusunu işaretle → **Eşleştir (QR)**.
 3. Telefonda WhatsApp → **Ayarlar → Bağlı cihazlar → Cihaz bağla**, paneldeki QR'ı okut.
+   - QR, ikiz'in kendi `segno` paketiyle çizilir; Hermes gerekmez.
+   - Eşleştikten sonra **Test et (son 5 sohbet)** en yeni 5 sohbetin adını ve son mesaj zamanını gösterir.
 4. WhatsApp geçmişi ve yeni mesajları PC2'de yerel bir dosyaya yazmaya başlar.
    - Konum: varsayılan `D:\ikiz-whatsapp\mesajlar.db`.
    - Konum ve boyut panelde görünür.
@@ -124,7 +159,7 @@ Görsel desteklemeyen modelde, ayrıca harness'lerde, geçitte ve Claude'da resi
 - O arayüz `localhost:8080`'de dinliyor; aynı port PC'lerdeki `llama-server`'ın portu.
 - Windows'ta CGO ve bir C derleyicisi (gcc) istiyor.
 
-Kendi küçük whatsmeow köprümüzü Go ile derlemek de düşünüldü. Go araç zincirini indirip çalıştırma isteği bu oturumda izin denetimince reddedildi.
+Kendi küçük whatsmeow köprümüzü Go ile derlemek de düşünüldü. Go araç zincirini indirip çalıştırma isteği bu oturumda izin denetimince reddedildi. Hazırlık turunda (2026-11-25) Go/whatsmeow yeniden istendi; aynı reddi aşmaya çalışmamak için yine Baileys köprüsü önceden kuruldu. Sonuç aynı: kullanıcıya yalnızca QR okutmak kalıyor.
 
 Seçilen yol:
 - Köprü, ikiz'in zaten kurduğu, sürümü sabit ve hash'li **Baileys**'i kullanıyor (geçidin `hermes-wa` paketi); yeni bir indirme gerekmiyor.
@@ -153,9 +188,26 @@ Seçilen yol:
   - harness MCP'de araçlar ve leke kilidi
   - erişim kaydında içerik yok
   - IMAP'e yalnızca okuma komutları gitti
+- `scripts/hazirlik_e2e.py`: 20/20. Kendi test ajanını açar, sahte veriyle çalışır; gerçek hesaba bağlanmaz. Uydurma şifre ayrı bir test girdisine (`ikiz-test-eposta`) yazılır ve sonda silinir; ortak `kariyer-asistani-gmail` girdisine dokunulmaz. Denenenler:
+  - **Bağlan:** geçersiz adres ve kayıtsız boş şifre reddedildi. Test girişi geçti; son 5 başlık geldi; şifre keyring'de boşluksuz duruyor; `eposta.json`'da yalnızca adres var; kariyer `gmail.json`'u yazıldı. Şifresiz yeniden bağlanma kayıtlı şifreyi kullandı.
+  - **Şifre izi:** şifre cevaplarda, loglarda ve dosyalarda geçmiyor (UTF-8 ve UTF-16 olarak arandı).
+  - **E-posta testi ve özet:** Test et çalıştı; günlük özet üretildi ve panelden okundu.
+  - **WhatsApp:** QR SVG Hermes olmadan çizildi; son 5 sohbet testi çalıştı; onaysız silme reddedildi; "kopar ve sil" klasörü sildi.
+  - Panel akışı tarayıcıda ayrıca denendi: Bağlan → liste, Şimdi özetle. Şifre alanı gönderimden sonra boşaldı.
+- Bu turda bulunup düzeltilen iki hata:
+  - Hesap ayarlıyken (adres biliniyorken) günlük özet `alici` alanı eksik olduğu için çöküyordu.
+  - WhatsApp okuma bağlantıları kapatılmadığından Windows veri klasörünü kilitli tutuyor, "kopar ve sil" klasörü silemiyordu.
 - Sahte veri: `scripts/okuma_sahte_veri.py`. İçinde OTP, şifre sıfırlama linki, ek, prompt injection ve WhatsApp sohbetleri var.
 
-**Canlıya taşırken:** PDF okuma için yeni bir bağımlılık var: `pypdf` 7.1.1 (BSD, saf Python; `pyproject.toml` ve `uv.lock`'ta). Her PC'de ikiz klasöründe `uv sync` çalıştırılmalı. Yoksa PDF eki "pypdf gerekli: uv sync çalıştır" der, diğer her şey çalışır.
+**Canlıya taşırken:** İki yeni bağımlılık var:
+- `pypdf` 7.1.1: PDF okuma (BSD, saf Python).
+- `segno` 1.6.6: WhatsApp QR'ı (BSD, saf Python).
+
+İkisi de `pyproject.toml` ve `uv.lock`'ta. Her PC'de ikiz klasöründe `uv sync` çalıştırılmalı. Yoksa:
+- PDF eki "pypdf gerekli: uv sync çalıştır" der.
+- QR yerine ham kod görünür.
+
+Diğer her şey çalışır. Panelde `okuma.js` v3.
 
 **Test edilmeyenler:**
 - Gerçek Gmail hesabı: kullanıcı kurulumdan sonra deneyecek. Kariyer asistanının gerçek keyring girdisiyle paylaşım da öyle. Biçim, Kimlik Bilgisi Yöneticisi'ne yazılıp silinen test amaçlı uydurma bir girdiyle doğrulandı.
