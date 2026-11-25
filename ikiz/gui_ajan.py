@@ -327,6 +327,31 @@ def close(wait=8.0):
     return len(procs)
 
 
+def _front(before, timeout=30.0):
+    """Finds the app's window (a new top-level window of a process under tools\\goose-desktop; winfront.find_new
+    only knows terminal windows) and brings it forward. {"found", "front", "how", "title"}; never raises."""
+    from . import winfront
+    root = os.path.normcase(str(toolbox.tool_dir(HID).resolve())) + os.sep
+    end = time.time() + timeout
+    try:
+        while time.time() < end:
+            for hwnd, (_cls, title) in winfront.top_windows().items():
+                if hwnd in before or not title:
+                    continue
+                try:
+                    exe = psutil.Process(winfront._pid(hwnd)).exe()
+                except (psutil.Error, OSError):
+                    continue
+                if os.path.normcase(exe).startswith(root):
+                    time.sleep(0.8)  # let the window finish showing before asking for the foreground
+                    how = winfront.bring_to_front(hwnd)
+                    return {"found": True, "front": bool(how), "how": how, "title": title}
+            time.sleep(0.3)
+    except Exception as e:  # noqa: BLE001 - only a convenience
+        return {"found": False, "front": False, "how": None, "title": "", "error": str(e)}
+    return {"found": False, "front": False, "how": None, "title": ""}
+
+
 def launch(h, exe, m, base, ctx, cwd, model_pc=""):
     """Opens the window (no console) pointed at `base`; returns what harness.launch reports to the panel."""
     from . import harness, winfront
@@ -342,7 +367,7 @@ def launch(h, exe, m, base, ctx, cwd, model_pc=""):
     proc = subprocess.Popen(exe + ["--dir", str(cwd), f"--user-data-dir={electron}"], cwd=str(cwd), env=env,
                             creationflags=DETACHED, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, close_fds=True)
-    win = winfront.front_after_launch(before, timeout=25.0)
+    win = _front(before, timeout=30.0)
     code = proc.poll()
     out = {"ok": True, "pid": proc.pid, "harness": h["name"], "pc": CFG["name"], "model": m["name"],
            "endpoint": base, "window": win.get("title") or "Goose", "front": win.get("front"),

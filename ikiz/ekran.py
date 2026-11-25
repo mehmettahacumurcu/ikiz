@@ -54,8 +54,12 @@ FORBIDDEN = {
     "lockapp.exe", "keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "dashlane.exe", "lastpass.exe",
     "nordpass.exe", "proton pass.exe", "msiexec.exe", "regsvr32.exe", "rundll32.exe", "mshta.exe", "wscript.exe",
     "cscript.exe", "python.exe", "pythonw.exe", "node.exe",
+    "applicationframehost.exe",  # a store app's frame whose own process could not be found (suspended app)
 }
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe"}
+FRAME_HOST = "applicationframehost.exe"
+# a launcher whose window belongs to another process (store apps): both names are allowed together
+SAME_APP = {"calc.exe": "calculatorapp.exe", "calculatorapp.exe": "calc.exe"}
 # friendly names for ekran_uygulama_ac
 APP_ALIASES = {"not defteri": "notepad.exe", "notepad": "notepad.exe", "hesap makinesi": "calc.exe",
                "calc": "calc.exe", "calculator": "calc.exe", "paint": "mspaint.exe", "wordpad": "write.exe"}
@@ -156,6 +160,7 @@ if sys.platform == "win32":
     user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
     _EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user32.EnumWindows.argtypes = [_EnumProc, wintypes.LPARAM]
+    user32.EnumChildWindows.argtypes = [wintypes.HWND, _EnumProc, wintypes.LPARAM]
     gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
     gdi32.CreateCompatibleDC.restype = wintypes.HDC
     gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
@@ -223,10 +228,30 @@ def _proc_name(pid):
         return ""
 
 
+def _real_pid(hwnd):
+    """The process behind a window. Store apps (Calculator, Settings...) draw inside a frame window that belongs to
+    ApplicationFrameHost.exe: their own process owns a child window. Without this, allowing one store app would allow
+    them all (Settings included)."""
+    pid = _win_pid(hwnd)
+    if _proc_name(pid) != FRAME_HOST:
+        return pid
+    found = []
+
+    def cb(child, _):
+        cpid = _win_pid(child)
+        if cpid != pid:
+            found.append(cpid)
+            return False
+        return True
+
+    user32.EnumChildWindows(hwnd, _EnumProc(cb), 0)
+    return found[0] if found else pid
+
+
 def _window(hwnd):
     if not hwnd:
         return {"hwnd": 0, "baslik": "", "uygulama": "", "pid": 0}
-    pid = _win_pid(hwnd)
+    pid = _real_pid(hwnd)
     return {"hwnd": int(hwnd), "baslik": _win_text(hwnd), "uygulama": _proc_name(pid), "pid": pid}
 
 
@@ -340,7 +365,26 @@ function Info($e) {
 while (($line = [Console]::In.ReadLine()) -ne $null) {
   try {
     $q = $line | ConvertFrom-Json
-    if ($q.op -eq 'nokta') { $e = $AE::FromPoint((New-Object System.Windows.Point([double]$q.x, [double]$q.y))) }
+    if ($q.op -eq 'nokta') {
+      $pt = New-Object System.Windows.Point([double]$q.x, [double]$q.y)
+      $e = $AE::FromPoint($pt)
+      # WinUI pop-ups (Windows 11 Notepad's menus...) answer FromPoint with their host pane: take the smallest
+      # descendant under the point (the menu item itself)
+      if ($e -and $e.Current.ControlType -eq [System.Windows.Automation.ControlType]::Pane -and
+          ($e.Current.Name -eq '' -or $e.Current.Name -match 'Popup|Host|Island')) {
+        $best = $null; $area = [double]::MaxValue
+        $all = $e.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $n = 0
+        foreach ($c in $all) {
+          if ($n++ -gt 3000) { break }
+          $r = $c.Current.BoundingRectangle
+          if (-not $r.IsEmpty -and $r.Contains($pt) -and $r.Width * $r.Height -gt 0 -and $r.Width * $r.Height -lt $area) {
+            $best = $c; $area = $r.Width * $r.Height
+          }
+        }
+        if ($best) { $e = $best }
+      }
+    }
     else { $e = $AE::FocusedElement }
     if ($q.op -eq 'metin') {
       $t = $null
@@ -680,7 +724,7 @@ def ekran_uygulama_izni(uygulama, oturum=""):
         raise PermissionError(f"{app} ekran kontrolüne kapalı (ajan onay pencereleri, kabuklar, Gezgin, sistem araçları "
                               "ve parola yöneticileri için izin verilmez)")
     key, s = _session(oturum)
-    s["apps"].add(app)
+    s["apps"].update({app, SAME_APP.get(app, app)})
     _record(key, "izin", app)
     bus.emit("ekran", f"{CFG['name']}: {app} için ekran kontrolü izni", f"Durdurmak için {STOP_KEY} ya da panel",
              "warn")
@@ -728,13 +772,44 @@ def ekran_uygulama_ac(uygulama, oturum=""):
     before = winfront.top_windows()
     subprocess.Popen([exe], cwd=os.path.expanduser("~"), close_fds=True,
                      creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
-    s["apps"].add(app)
-    win = winfront.front_after_launch(before, timeout=8.0)
+    names = {app, SAME_APP.get(app, app)}
+    s["apps"].update(names)
+    win = _launched_window(before, names)
     _record(key, "uygulama_ac", app)
     bus.emit("ekran", f"{CFG['name']}: {app} açıldı (ekran kontrolü)", f"Durdurmak için {STOP_KEY} ya da panel", "warn")
     time.sleep(0.4)
     return {"ok": True, "uygulama": app, "pencere": win.get("title", ""), "one_geldi": win.get("front"),
             "izinli": sorted(s["apps"]), "sonraki": "ekran_goruntu ile pencereyi gör"}
+
+
+def _launched_window(before, names, timeout=10.0):
+    """The started app's window (a new one, else an existing one of that app: some apps reuse their window), brought
+    forward. winfront.front_after_launch only knows terminal windows."""
+    from . import winfront
+    end = time.time() + timeout
+    hit = None
+    while time.time() < end and not hit:
+        old = None
+        for hwnd, (_cls, title) in winfront.top_windows().items():
+            if not title:
+                continue
+            w = _window(hwnd)
+            if w["uygulama"] in names:
+                if hwnd not in before:
+                    hit = (hwnd, title)
+                    break
+                old = old or (hwnd, title)
+        if not hit and old and time.time() > end - timeout + 3:  # nothing new after 3 s: the app reused a window
+            hit = old
+        time.sleep(0.25)
+    if not hit:
+        return {"title": "", "front": False}
+    time.sleep(0.5)
+    with _Dpi():
+        how = winfront.bring_to_front(hit[0])
+    _wait_idle(_real_pid(hit[0]), timeout=5.0)
+    time.sleep(1.0)  # store apps (and Windows 11 Notepad) finish their first layout after "idle"
+    return {"title": hit[1], "front": bool(how)}
 
 
 def ekran_pencere_sec(baslik="", uygulama="", oturum=""):
@@ -811,10 +886,29 @@ def ekran_kritik_tikla(x, y, neden, dugme="sol", oturum=""):
     return _click(s, key, x, y, dugme, False, True, str(neden))
 
 
+def _wait_idle(pid, timeout=3.0):
+    """Waits until the app takes input (WaitForInputIdle). Keys sent while an app is still starting come out garbled
+    (Windows 11 Notepad repeated characters: "Makinesi" -> "iiiinesi")."""
+    if not pid:
+        return
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.WaitForInputIdle.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    h = k32.OpenProcess(0x00100000 | 0x1000, False, int(pid))  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return
+    try:
+        user32.WaitForInputIdle(h, int(timeout * 1000))
+    finally:
+        k32.CloseHandle(h)
+
+
 def _check_typing(s, verb, text=None):
     with _Dpi():
         fg = _foreground()
     app = _allowed(s, fg, verb)
+    _wait_idle(fg.get("pid"))
     info = _uia.ask({"op": "odak"})
     why = sensitive_field(info)
     if why:
