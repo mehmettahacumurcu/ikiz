@@ -213,6 +213,60 @@ def _copy_skill(src, dest):
     shutil.copytree(src, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
 
 
+def _installed_plugins(root):
+    """{plugin name: folder} of the plugin versions Claude Code actually loads (installed_plugins.json); the plugin
+    cache keeps older versions too, so _plugins() alone may find a stale copy first."""
+    d = _read_json(root / ".claude" / "plugins" / "installed_plugins.json") or {}
+    out = {}
+    for key, rows in (d.get("plugins") or {}).items():
+        for row in rows if isinstance(rows, list) else []:
+            p = Path(str((row or {}).get("installPath") or ""))
+            if p.is_dir():
+                out[key.split("@")[0]] = p
+    for name, folder in _plugins(root):  # anything installed_plugins.json does not list
+        out.setdefault(name, folder)
+    return out
+
+
+def find_skills(names, root=None):
+    """The chat harnesses get only the skills the user picked (config llm.harness_skills): "plugin:skill" or a bare
+    skill name, from ~/.claude/skills or an installed plugin. Returns ({skill name: folder}, [names not found or
+    Claude-only])."""
+    root = root or claude_home()
+    found, missing = {}, []
+    plugins = _installed_plugins(root)
+    for raw in names or []:
+        raw = str(raw).strip()
+        plugin, _, skill = raw.rpartition(":")
+        bases = [plugins[plugin] / "skills"] if plugin else [root / ".claude" / "skills"] + [f / "skills" for f in plugins.values()]
+        hit = None
+        for base in bases:
+            if not base.is_dir():
+                continue
+            for md in sorted(base.rglob("SKILL.md")):
+                meta, text = _frontmatter(md)
+                if (meta.get("name") or md.parent.name) == skill:
+                    hit = (md.parent, text)
+                    break
+            if hit:
+                break
+        if not hit or CLAUDE_ONLY.get(skill) or CLAUDE_TOOL_REF.search(hit[1]):
+            missing.append(raw)
+            continue
+        found[skill] = hit[0]
+    return found, missing
+
+
+def copy_skills(dest, names, root=None):
+    """Replaces `dest` with a copy of the picked skills (one folder each); returns (copied names, missing)."""
+    dest = Path(dest)
+    shutil.rmtree(dest, ignore_errors=True)
+    found, missing = find_skills(names, root)
+    for name, src in found.items():
+        _copy_skill(src, dest / re.sub(r"[^\w.-]", "_", name))
+    return sorted(found), missing
+
+
 def sync(config_dir, ikiz_port=7777, root=None):
     """Writes Goose's skills under config_dir/skills and returns (extensions, report)."""
     root = root or claude_home()

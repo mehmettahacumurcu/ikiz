@@ -97,6 +97,13 @@ def _python():
     return str(con if con.is_file() else exe)
 
 
+def _skill_names():
+    """config llm.harness_skills: the Claude Code skills the chat harnesses get ("plugin:skill" or a bare name).
+    None (not set) keeps the old behaviour: opencode sees every ~/.claude/skills skill but the Claude-only ones."""
+    v = CFG["llm"].get("harness_skills")
+    return [str(x) for x in v] if isinstance(v, list) else None
+
+
 def _kariyer(base):
     """The career assistant's MCP server (C:\\kariyer-asistani, same folder the Kariyer tab uses), added to every
     harness as "kariyer" when it is installed: (command, env) or None, and then the harness opens as before.
@@ -132,10 +139,19 @@ def _reading(hid):
     return hid in ("opencode", "goose", "goose-desktop", "hermes") and okuma.client_on("harness")
 
 
+# the memory block and many ikiz tool descriptions are Turkish: without this, local models answered (and asked
+# questions) in Turkish while the user wrote English
+LANGUAGE_RULE = ("Language: always reply in the language of the user's latest message (English when they write "
+                 "English, Turkish when they write Turkish), even though some instructions and tool descriptions "
+                 "here are in Turkish.")
+
+
 def _memory_text():
-    """The shared memory's guidance + compact summary for harnesses ("" when switched off in the panel)."""
+    """The language rule + the shared memory's guidance and compact summary for harnesses (the memory part is left
+    out when it is switched off in the panel)."""
     from . import hafiza
-    return hafiza.prompt_block_sync("harness")
+    mem = hafiza.prompt_block_sync("harness")
+    return LANGUAGE_RULE + ("\n\n" + mem if mem else "")
 
 
 MEMORY_HEAD = "<!-- ikiz hafızası: ikiz her açılışta bu dosyayı yeniden yazar -->"
@@ -275,12 +291,19 @@ def _opencode(m, base, ctx, session):
         cfg["mcp"]["kariyer"] = {"type": "local", "command": k[0], "enabled": True, "environment": k[1]}
     if _reading("opencode"):  # mail/messages can carry instructions: commands, edits, web fetches ask first
         cfg["permission"] = {"bash": "ask", "edit": "ask", "webfetch": "ask"}
-    # opencode reads ~/.claude/skills: the ones that need the Claude app's own tools (computer-use, Claude in
-    # Chrome...) are hidden, by the GUI agent's rule (gui_esitle.claude_only_skills)
     from . import gui_esitle
-    only = gui_esitle.claude_only_skills()
-    if only:
-        cfg.setdefault("permission", {})["skill"] = {"*": "allow", **{n: "deny" for n in sorted(only)}}
+    picked = _skill_names()
+    if picked is not None:
+        # only the skills the user picked (llm.harness_skills), copied into opencode's own config skills folder;
+        # every other skill opencode would find (~/.claude/skills, plugins, projects) is hidden
+        have, _ = gui_esitle.copy_skills(home / "config" / "opencode" / "skills" / "claude", picked)
+        cfg.setdefault("permission", {})["skill"] = {"*": "deny", **{n: "allow" for n in have}}
+    else:
+        # opencode reads ~/.claude/skills: the ones that need the Claude app's own tools (computer-use, Claude in
+        # Chrome...) are hidden, by the GUI agent's rule (gui_esitle.claude_only_skills)
+        only = gui_esitle.claude_only_skills()
+        if only:
+            cfg.setdefault("permission", {})["skill"] = {"*": "allow", **{n: "deny" for n in sorted(only)}}
     mem = home / "config" / "opencode" / "ikiz-hafiza.md"
     if _memory_file(mem, _memory_text()):
         cfg["instructions"] = [str(mem)]
@@ -288,7 +311,10 @@ def _opencode(m, base, ctx, session):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     args = ["-m", f"ikiz/{m['id']}"] + (["-s", session] if session else [])
-    return args, {"OPENCODE_CONFIG": str(path)}
+    env = {"OPENCODE_CONFIG": str(path)}
+    if picked is not None:
+        env["OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"] = "1"  # ~/.claude/skills: the picked ones are copied above
+    return args, env
 
 
 def _goose_session_exts(session):
@@ -397,6 +423,15 @@ def _hermes(m, base, ctx, session):
         f"    args: [{_yaml_str(MCP_IKIZ)}]\n"
         "    env:\n" + env + "\n"
     )
+    picked = _skill_names()
+    if picked is not None:
+        # only the skills the user picked (llm.harness_skills), from an ikiz-managed folder; Hermes' own bundled
+        # skills are not seeded (its .no-bundled-skills marker)
+        from . import gui_esitle
+        sk = home / "claude-skills"
+        gui_esitle.copy_skills(sk, picked)
+        (home / ".no-bundled-skills").write_text("ikiz: llm.harness_skills is set\n", encoding="utf-8")
+        text = text.replace("mcp_servers:\n", f"skills:\n  external_dirs: [{_yaml_str(sk)}]\nmcp_servers:\n", 1)
     k = _kariyer(base)
     if k:
         text += ("  kariyer:\n"

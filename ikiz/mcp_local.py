@@ -113,14 +113,17 @@ def _memory(op, args):
 
 if CLAUDE_TOOL:
     @mcp.tool()
-    def ask_claude(question: str, context: str = "") -> str:
+    def ask_claude(question: str, context: str = "", conversation_id: str = "") -> str:
         """Claude'a soru sor ve cevabını al. question: tek başına anlaşılır soru. context: (isteğe bağlı) sohbetin
-        ilgili kısmı ya da ek bilgi; Claude sohbeti görmez, gerekeni buraya yaz."""
+        ilgili kısmı ya da ek bilgi; Claude seninle kullanıcının sohbetini görmez, gerekeni buraya yaz.
+        conversation_id: takip sorusu için önceki cevabın sonundaki kimlik; verirsen Claude aynı konuşmadan devam
+        eder ve önceki soru-cevapları kendisi hatırlar (onları tekrar yazma). Yeni konu için boş bırak."""
         if _tainted():
             return TAINT_MSG
         try:
             data = _request("POST", "/api/llm/ask-claude",
-                            {"question": question, "context": context, "claude_model": MODEL}, timeout=900)
+                            {"question": question, "context": context, "claude_model": MODEL,
+                             "conversation_id": conversation_id}, timeout=900)
         except urllib.error.HTTPError as e:
             try:
                 return "Claude'a ulaşılamadı: " + json.loads(e.read().decode("utf-8")).get("error", str(e))
@@ -128,7 +131,10 @@ if CLAUDE_TOOL:
                 return f"Claude'a ulaşılamadı: {e}"
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             return f"Claude'a ulaşılamadı (ikiz ajanı kapalı mı?): {e}"
-        return data.get("text") or "(Claude boş cevap verdi)"
+        text = data.get("text") or "(Claude boş cevap verdi)"
+        if data.get("conversation_id"):
+            text += f"\n\n[conversation_id: {data['conversation_id']} — takip sorusu için ask_claude'a bunu ver]"
+        return text
 
     @mcp.tool()
     def ask_codex(question: str, context: str = "") -> str:

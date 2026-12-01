@@ -418,15 +418,20 @@ async def harness_session_delete(hid: str, sid: str):
 
 @router.post("/ask-claude")
 async def ask_claude(body: dict):
-    """For a harness' ask_claude tool (mcp_local.py): one question to Claude, no conversation of our own."""
+    """For a harness' ask_claude tool (mcp_local.py): a question to Claude. Its CLI session is kept, so a follow-up
+    with the returned conversation_id continues the same conversation (Claude sees the earlier turns itself)."""
     from . import llm_claude
     q = (body.get("question") or "").strip()
     if not q:
         raise ValueError("Soru boş")
     ctx = (body.get("context") or "").strip()
-    prompt = (f"Ek bağlam:\n{ctx}\n\n---\n" if ctx else "") + f"Yerel modelin sana sorusu:\n{q}"
-    r = await llm_claude.ask(prompt, model=body.get("claude_model") or CFG["llm"].get("claude_model") or "sonnet")
-    bus.emit("llm", "Yerel model Claude'a danıştı", q[:200])
+    conv = (body.get("conversation_id") or "").strip() or None
+    prompt = ((f"Ek bağlam:\n{ctx}\n\n---\n" if ctx else "")
+              + (f"Yerel modelin takip sorusu:\n{q}" if conv else f"Yerel modelin sana sorusu:\n{q}"))
+    r = await llm_claude.ask(prompt, model=body.get("claude_model") or CFG["llm"].get("claude_model") or "sonnet",
+                             keep=True, session=conv)
+    r["conversation_id"] = r.pop("session_id", None)
+    bus.emit("llm", "Yerel model Claude'a danıştı" + (" (takip)" if conv else ""), q[:200])
     return r
 
 

@@ -1,11 +1,12 @@
 """Asking Claude from the local-LLM features (consulting in a panel chat, Claude <-> local model debates).
 
 Uses this PC's Claude Code CLI (found by runs.cli()) in its lightest form: one `claude -p` per question, no tools,
-no MCP servers, no saved session, our own system prompt. The prompt goes in on stdin, so long transcripts are fine.
+no MCP servers, no saved session (unless a caller keeps one to continue it), our own system prompt. The prompt goes in on stdin, so long transcripts are fine.
 Every call counts against the user's Claude plan, so callers keep the prompts short.
 """
 import asyncio
 import json
+import re
 import secrets
 import subprocess
 import time
@@ -40,8 +41,13 @@ def models():
             if m["id"] in ("opus", "sonnet", "haiku", "fable")]
 
 
-async def ask(prompt, system=CONSULT_SYSTEM, model="sonnet", effort="low", timeout=600):
-    """One answer from Claude: {"text", "model", "cost_usd", "seconds"}. Cancelling the caller kills the CLI."""
+_SESSION_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+
+
+async def ask(prompt, system=CONSULT_SYSTEM, model="sonnet", effort="low", timeout=600, keep=False, session=None):
+    """One answer from Claude: {"text", "model", "cost_usd", "seconds"}. Cancelling the caller kills the CLI.
+    keep=True saves the CLI session and adds its "session_id"; session= continues such a session (Claude then sees
+    the earlier turns itself)."""
     info = runs.cli()
     if not info.get("found"):
         raise FileNotFoundError(info.get("error") or "Claude Code bu PC'de bulunamadı")
@@ -49,13 +55,19 @@ async def ask(prompt, system=CONSULT_SYSTEM, model="sonnet", effort="low", timeo
         raise PermissionError(runs.NOT_LOGGED_IN)
     if model and not runs._MODEL_RE.match(model):
         raise ValueError(f"Geçersiz Claude modeli: {model}")
+    if session and not _SESSION_RE.match(str(session)):
+        raise ValueError(f"Geçersiz konuşma kimliği: {session}")
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     # the system prompt goes in a file and the question on stdin: no user text on the command line, which a
     # .cmd-shimmed CLI would hand to cmd.exe
     sys_file = WORK_DIR / f"system-{secrets.token_hex(6)}.txt"
     sys_file.write_text(system, encoding="utf-8")
     argv = runs._argv(info["path"]) + ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config",
-                                       "--no-session-persistence", "--system-prompt-file", str(sys_file)]
+                                       "--system-prompt-file", str(sys_file)]
+    if session:
+        argv += ["--resume", str(session)]
+    elif not keep:
+        argv += ["--no-session-persistence"]
     if model:
         argv += ["--model", model]
     if effort and effort in (info.get("efforts") or []):
@@ -89,8 +101,11 @@ async def ask(prompt, system=CONSULT_SYSTEM, model="sonnet", effort="low", timeo
             raise PermissionError(runs.NOT_LOGGED_IN)
         raise RuntimeError(f"Claude hatası: {msg[:600]}")
     used = list((data.get("modelUsage") or {}).keys())
-    return {"text": data.get("result") or "", "model": used[0] if used else model,
-            "cost_usd": data.get("total_cost_usd"), "seconds": round(time.time() - t0, 1)}
+    out = {"text": data.get("result") or "", "model": used[0] if used else model,
+           "cost_usd": data.get("total_cost_usd"), "seconds": round(time.time() - t0, 1)}
+    if keep or session:
+        out["session_id"] = data.get("session_id") or session
+    return out
 
 
 def transcript(messages, local_name="Yerel model", limit_chars=12000):
