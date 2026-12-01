@@ -51,6 +51,25 @@ MIN_FREE_GB = 10
 # quiet seconds, before the model stops, and before another conversation is restored if the copy on disk lags behind
 # by more than STALE_TOKENS. An older copy still helps: llama-server reuses it as a prefix and reads only the rest.
 SAVE_DELAY = 30.0
+# A cold 28k-token prefix takes ~24 minutes on PC2. Keep connection
+# deadlines short but allow slow non-streaming prefill to finish.
+MIN_PREFILL_SECONDS = 1800
+MAX_PREFILL_SECONDS = 86400
+
+
+class PrefillTimeout(RuntimeError):
+    """A prefill may still be running; do not submit the same prompt again."""
+
+
+class CacheBusy(RuntimeError):
+    """The single slot is occupied."""
+
+
+def prefill_timeout(prompt):
+    seconds = max(MIN_PREFILL_SECONDS, min(MAX_PREFILL_SECONDS,
+                  len(prompt.encode("utf-8")) / 15 + 120))
+    return httpx.Timeout(30, read=seconds, write=60, pool=30)
+
 STALE_TOKENS = 2048
 NO_REUSE_MIN = 2000  # a prime this long that is read from the start means the server cannot reuse its cache
 SLOT = 0  # ikiz starts llama-server with --parallel 1
@@ -199,7 +218,8 @@ def conv_key(req, header=None):
     return "h-" + h.hexdigest()[:24]
 
 
-PREFIX_PARAMS = ("tools", "tool_choice", "parallel_tool_calls", "chat_template_kwargs", "reasoning_effort")
+PREFIX_PARAMS = ("tools", "tool_choice", "parallel_tool_calls", "chat_template_kwargs", "reasoning_effort",
+                 "chat_template", "add_generation_prompt", "continue_final_message", "response_format")
 
 
 def prefix_key(req):
@@ -447,14 +467,28 @@ async def _save_prefix(client, wp, client_name):
     for ph in PLACEHOLDER:
         body = {**base, "messages": head + [{"role": "user", "content": ph}]}
         renders.append((await _post(client, "/apply-template", body, timeout=60)).get("prompt") or "")
-    prefix = cut_turn(common_prefix(*renders))
+    # A placeholder is not necessarily rendered like the actual user message.
+    actual = (await _post(client, "/apply-template", {**base, "messages": req["messages"]},
+                          timeout=60)).get("prompt") or ""
+    prefix = cut_turn(common_prefix(common_prefix(*renders), actual))
     if len(prefix) < 2000:  # a short system prompt is read quickly anyway
         return None
-    r = await _post(client, "/completion", {"prompt": prefix, "n_predict": 0, "cache_prompt": True, "id_slot": SLOT},
-                    timeout=900)
-    _slot.update(key=wp["key"], dirty=True,
-                 tokens=r.get("tokens_evaluated") or (r.get("timings") or {}).get("prompt_n"))
-    return await _save_now(client, client_name)
+    started = time.monotonic()
+    try:
+        r = await _post(client, "/completion",
+                        {"prompt": prefix, "n_predict": 0, "cache_prompt": True, "id_slot": SLOT},
+                        timeout=prefill_timeout(prefix))
+    except httpx.TimeoutException as exc:
+        raise PrefillTimeout("Sistem promptu hazırlanırken zaman aşımı; model durumunu kontrol edip yeniden dene") from exc
+    tokens = r.get("tokens_evaluated") or (r.get("timings") or {}).get("prompt_n")
+    _slot.update(key=wp["key"], dirty=True, tokens=tokens)
+    elapsed = round((time.monotonic() - started) * 1000)
+    try:
+        meta = await _save_now(client, client_name)
+    except (httpx.HTTPError, RuntimeError, OSError):
+        meta = None  # prefill succeeded, even if disk write did not
+    return {"tokens": tokens, "prefill_ms": elapsed,
+            "saved": bool(meta and not meta.get("skipped"))}
 
 
 def flush_sync(timeout=120):
@@ -486,11 +520,11 @@ def flush_sync(timeout=120):
 
 
 class Ticket:
-    __slots__ = ("key", "state", "restore_ms", "tokens", "req", "client", "held")
+    __slots__ = ("key", "state", "restore_ms", "tokens", "req", "client", "held", "prefill_ms")
 
     def __init__(self):
         self.key = self.state = self.req = self.client = None
-        self.restore_ms = self.tokens = None
+        self.restore_ms = self.tokens = self.prefill_ms = None
         self.held = False
 
     def header(self):
@@ -501,6 +535,8 @@ class Ticket:
             h["x-ikiz-kv-ms"] = str(self.restore_ms)
         if self.tokens is not None:
             h["x-ikiz-kv-tokens"] = str(self.tokens)
+        if self.prefill_ms is not None:
+            h["x-ikiz-kv-prefill-ms"] = str(self.prefill_ms)
         return h
 
 
@@ -518,10 +554,19 @@ async def _before(req, conv_header, client_name):
     if not active():
         return t
     if not await _acquire():
-        _slot["key"] = None  # this request runs beside another one: what the slot holds is unknown afterwards
-        return t
+        raise CacheBusy("Modelin tek inference slotu meşgul; yeniden dene")
     _slot["held"] = None
     t.held = True
+    try:
+        return await _prepare(t, req, conv_header, client_name)
+    except BaseException:
+        _slot.update(key=None, dirty=False, held=None)
+        t.held = False
+        _lk().release()
+        raise
+
+
+async def _prepare(t, req, conv_header, client_name):
     _sync_pid()
     if _slot["save"]:
         _slot["save"].cancel()
@@ -555,8 +600,12 @@ async def _before(req, conv_header, client_name):
                 t.state = "memory"
                 return t
             meta = _meta(key)
+            if _bin(key).exists() and (not meta or meta.get("sig") != signature()[0]):
+                await asyncio.to_thread(_remove, key)
+                meta = None
+                t.state = "mismatch"
             if not _bin(key).exists():
-                t.state = "none"
+                t.state = t.state or "none"
                 pk = prefix_key(req) if key.startswith("h-") else None
                 pmeta = _meta(pk) if pk else None
                 if pk and _bin(pk).exists() and pmeta and pmeta.get("sig") == signature()[0]:
@@ -574,12 +623,15 @@ async def _before(req, conv_header, client_name):
                     # request then goes on from it. These tokens are read for this request anyway; only the copy
                     # (a few seconds) is extra, and the slot is never cut back afterwards.
                     try:
-                        await _save_prefix(c, {"key": pk, "req": req}, client_name)
+                        result = await _save_prefix(c, {"key": pk, "req": req}, client_name)
+                        if result:
+                            t.state = "prefix_built" if result["saved"] else "prefix_warm"
+                            t.tokens = result["tokens"]
+                            t.prefill_ms = result["prefill_ms"]
+                    except PrefillTimeout:
+                        raise
                     except (httpx.HTTPError, RuntimeError, OSError, KeyError, TypeError):
                         pass  # no copy this time; the request is read normally
-            elif not meta or meta.get("sig") != signature()[0]:
-                await asyncio.to_thread(_remove, key)
-                t.state = "mismatch"
             else:
                 t0 = time.time()
                 data = await _post(c, f"/slots/{SLOT}?action=restore", {"filename": _bin(key).name}, timeout=300)
@@ -588,6 +640,8 @@ async def _before(req, conv_header, client_name):
                 t.state = "restored"
                 meta["used"] = time.time()
                 await asyncio.to_thread(_write_meta, key, meta)
+    except PrefillTimeout:
+        raise
     except (httpx.HTTPError, RuntimeError, OSError):
         await asyncio.to_thread(_remove, key)
         t.state = "mismatch"
@@ -606,19 +660,12 @@ async def _slot_idle():
 
 
 async def _acquire(limit=900):
-    """Takes the lock. A request whose answer never started streaming (the caller hung up first) never reaches
-    after(): when a request has held the lock for a while and llama-server is idle, that lock is taken over."""
-    end = time.time() + limit
-    while time.time() < end:
-        try:
-            await asyncio.wait_for(_lk().acquire(), timeout=15)
-            return True
-        except asyncio.TimeoutError:
-            held = _slot["held"]
-            if held and time.time() - held > 20 and await _slot_idle() and _slot["held"] == held:
-                _slot["held"] = None
-                return True  # the lock stays acquired: it now belongs to this request
-    return False
+    """Do not bypass or steal the single-slot lock on a queue timeout."""
+    try:
+        await asyncio.wait_for(_lk().acquire(), timeout=limit)
+        return True
+    except asyncio.TimeoutError:
+        return False
 
 
 def _lags(key):
@@ -700,7 +747,7 @@ async def _prime_then_release(t, acc):
             prefix = cut_turn(common_prefix(*renders))
             if len(prefix) > 16:
                 r = await _post(c, "/completion", {"prompt": prefix, "n_predict": 0, "cache_prompt": True,
-                                                   "id_slot": SLOT}, timeout=900)
+                                                   "id_slot": SLOT}, timeout=prefill_timeout(prefix))
                 _slot["tokens"] = r.get("tokens_evaluated") or (r.get("timings") or {}).get("prompt_n")
                 done = (r.get("timings") or {}).get("prompt_n") or 0
                 if (_slot["tokens"] or 0) >= NO_REUSE_MIN and done >= 0.9 * _slot["tokens"]:
@@ -712,9 +759,12 @@ async def _prime_then_release(t, acc):
                              "Model önceki konuşmayı yeniden kullanamıyor; her mesajda baştan okuyor.", "warn")
                     return
         _slot.update(key=t.key, dirty=True)
+    except httpx.TimeoutException:
+        _slot.update(key=None, dirty=False, tokens=None)
     except (httpx.HTTPError, RuntimeError, OSError, KeyError, TypeError):
         # the slot still holds this conversation (prompt + reply): save that
         _slot.update(key=t.key, dirty=True, tokens=None)
     finally:
-        _slot["save"] = asyncio.get_running_loop().create_task(_delayed_save(t.client))
+        if _slot["dirty"]:
+            _slot["save"] = asyncio.get_running_loop().create_task(_delayed_save(t.client))
         _lk().release()
