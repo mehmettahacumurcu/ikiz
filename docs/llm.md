@@ -197,6 +197,19 @@ Qwen3-30B-Instruct, Qwen3-Next, Nex.
 
 ## Sohbet önbelleği (KV, diskte)
 
+### PC2 / Inkling: OpenCode ilk istek doğrulaması
+
+- 32k veya tercihen 64k context ile başlayın; iki denemede aynı model, context, thinking seviyesi, çalışma klasörü ve araçları kullanın. PC2'de RAM sayfalaması olmadığını kontrol edin.
+- OpenCode'un baseURL adresi ikiz proxy'sini içermeli: `http://PC2:7777/llm/opencode@PC1/v1` (PC adları ve portlar gerçek kuruluma göre değişir). API anahtarını paylaşmayın.
+- Modeli ikiz üzerinden, sohbet önbelleği açıkken başlatın. İlk istek gerçek bir soğuk prefill olabilir. 28k token / 20 t/s yaklaşık 23 dakika; bu maliyet önceden hazırlanmış cache yoksa kaçınılmazdır.
+- İlk cevaptan sonra, aynı çalışma klasöründe yeni OpenCode oturumu açın; farklı, kısa bir ilk mesaj gönderin. Ardından modeli aynı parametrelerle yeniden başlatıp tekrarlayın.
+- LLM → İstekler ve `/api/llm/live` çıktısında `phase=cache_prepare` ve son isteğin `kv_state`, `kv_tokens`, `kv_prefill_ms`, `kv_restore_ms`, `prompt_n`, `cache_n` alanlarını inceleyin. `prefix_built` diske yazılmış yeni prefix, `prefix_warm` yalnızca hazırlanmış prefix, `prefix` diskten geri yüklenmiş ortak prefix anlamına gelir. Son iki alanın gerçek cache kullanımını doğrulaması gerekir; bir restore tek başına token reuse kanıtı değildir.
+- Uzun prefix hesaplamasında 900 saniyelik sabit sınır yerine prompt boyutuna göre 30 dakika–24 saat arasında HTTP read timeout kullanılır. Timeout oluşursa aynı isteği otomatik tekrar göndermez; 504 döner. Tek slot meşgulse bekleme sınırı sonunda 503 döner.
+- Aynı prefix tekrar kullanılmıyorsa gerçek sistem mesajları, tool şemaları ve template alanlarının değişip değişmediğini inceleyin. Tarih, çalışma dizini, hafıza gibi değişiklikleri sessizce silmek veya yeniden sıralamak bu düzeltmenin kapsamı değildir.
+- Test: `python -m unittest tests.test_kv_cache tests.test_slow_prefix`. GPU olmadan regresyon kontrolleri. PC2 üzerinde canlı test ayrıca gerekir.
+
+
+
 Bir sohbete geri dönünce ya da model yeniden başlatılınca uzun sohbet baştan okunmasın diye her sohbetin KV
 cache'i modelin çalıştığı PC'de diske kaydedilir (`kv_cache.py`, klasör `kv-cache\`).
 
