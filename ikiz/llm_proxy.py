@@ -159,14 +159,28 @@ async def proxy(client: str, path: str, request: Request):
     rid = secrets.token_hex(5)
     meta = {"id": rid, "client": client, "path": path, "t": time.time()}
     ticket = None
-    if isinstance(req, dict):  # the conversation's saved KV cache goes into the slot first (kv_cache)
-        ticket = await kv_cache.before(req, request.headers.get("x-ikiz-conv"), client)
+    if isinstance(req, dict):
+        inflight[rid] = {"client": client, "t": meta["t"], "path": path, "phase": "cache_prepare"}
+        try:
+            ticket = await kv_cache.before(req, request.headers.get("x-ikiz-conv"), client)
+        except (kv_cache.CacheBusy, kv_cache.PrefillTimeout) as e:
+            inflight.pop(rid, None)
+            status = 503 if isinstance(e, kv_cache.CacheBusy) else 504
+            return JSONResponse({"error": {"message": str(e), "type": "server_error"}}, status)
+        except BaseException:
+            inflight.pop(rid, None)
+            raise
+        meta["kv"] = ticket.header()
+        inflight[rid]["phase"] = "upstream"
     try:
         up = await _http().send(_http().build_request(request.method, url, headers=headers, content=body), stream=True)
-    except httpx.HTTPError as e:
+    except BaseException as e:
+        inflight.pop(rid, None)
         if ticket:
             kv_cache.after(ticket, None, 502)
-        return JSONResponse({"error": {"message": f"Model sunucusuna ulaşılamadı: {e}", "type": "server_error"}}, 502)
+        if isinstance(e, httpx.HTTPError):
+            return JSONResponse({"error": {"message": f"Model sunucusuna ulaşılamadı: {e}", "type": "server_error"}}, 502)
+        raise
     passthru = {k: v for k, v in up.headers.items() if k.lower() in ("content-type", "cache-control")}
     if ticket:
         passthru.update(ticket.header())
@@ -179,7 +193,7 @@ async def proxy(client: str, path: str, request: Request):
                 await up.aclose()
         return StreamingResponse(plain(), up.status_code, headers=passthru)
 
-    inflight[rid] = {"client": client, "t": meta["t"], "path": path}
+    inflight[rid]["phase"] = "stream"
     acc = _Acc(bool(req.get("stream")))
 
     async def relay():
@@ -263,6 +277,10 @@ def _finish(meta, req, acc, status):
     u = acc.usage or {}
     end = time.time()
     stats = {
+        "kv_state": (meta.get("kv") or {}).get("x-ikiz-kv"),
+        "kv_tokens": (meta.get("kv") or {}).get("x-ikiz-kv-tokens"),
+        "kv_prefill_ms": (meta.get("kv") or {}).get("x-ikiz-kv-prefill-ms"),
+        "kv_restore_ms": (meta.get("kv") or {}).get("x-ikiz-kv-ms"),
         "prompt_n": t.get("prompt_n") if t.get("prompt_n") is not None else u.get("prompt_tokens"),
         "cache_n": t.get("cache_n"),
         "predicted_n": t.get("predicted_n") if t.get("predicted_n") is not None else u.get("completion_tokens"),
@@ -448,7 +466,7 @@ async def live():
     out = {"pc": CFG["name"], "t": time.time(), "log": log_on(), **{k: info.get(k) for k in (
         "running", "healthy", "model_id", "model_name", "profile", "profile_label", "ctx", "rpc", "thinking")}}
     now = time.time()
-    out["inflight"] = [{"client": v["client"], "secs": round(now - v["t"], 1)} for v in list(inflight.values())]
+    out["inflight"] = [{"client": v["client"], "secs": round(now - v["t"], 1), "phase": v.get("phase")} for v in list(inflight.values())]
     out["last"] = recent[-1] if recent else None
     out["recent"] = list(recent)[-8:]
     if not info.get("running") or not info.get("healthy"):
