@@ -1,5 +1,7 @@
 # ikiz
 
+**Türkçe** · [**English**](README.en.md)
+
 İki (veya daha fazla) Windows PC'yi tek panelden izleyip yönetmek için küçük bir ajan + web paneli.
 
 Her PC'de bir ajan çalışır (`python -m ikiz`, port 7777). Panel herhangi bir ajandan açılır (`http://localhost:7777` ya da telefondan `http://<ip>:7777`) ve tüm PC'lere aynı anda bağlanır.
@@ -41,4 +43,4 @@ Ajanlar aynı token'ı paylaştıkları sürece yerel ağda birbirlerini UDP yay
 
 ## Güvenlik
 
-Ajan, token'ı bilen herkese o PC'de komut çalıştırma ve dosya erişimi verir. Token `config.json` içindedir (git'e girmez). Güvenlik duvarı kuralı yalnızca yerel alt ağa izin verir; ajanı internete açma. Yalnızca bu PC'den erişim için `IKIZ_HOST=127.0.0.1` ile başlat.
+Ajan, token'ı bilen herkese o PC'de komut çalıştırma ve dosya erişimi verir. Token `config.json` içindedir (git'e girmez). Ajanın HTTP trafiği yerel ağda şifrelenmez. İkiz’i güvendiğin bir yerel ağda kullan ve 7777 portunu internete açma. Yalnızca bu PC'den erişim için `IKIZ_HOST=127.0.0.1` ile başlat.
