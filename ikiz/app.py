@@ -115,9 +115,22 @@ async def hello():
 @app.get("/api/local-token")
 async def local_token(request: Request):
     """The panel opened on this same PC gets the token without typing it."""
-    if request.client.host not in ("127.0.0.1", "::1"):
+    loopback_hosts = ("localhost", "127.0.0.1", "::1")
+    if not request.client or request.client.host not in ("127.0.0.1", "::1"):
         raise HTTPException(403, "Sadece bu PC'den")
-    return {"token": CFG["token"]}
+    if request.url.hostname not in loopback_hosts:
+        raise HTTPException(403, "Geçersiz yerel adres")
+
+    # The rest of the API permits cross-origin requests between peer panels.
+    # Automatic token lookup is only available to the panel's own origin.
+    fetch_site = request.headers.get("sec-fetch-site")
+    origin = request.headers.get("origin")
+    if fetch_site not in (None, "same-origin"):
+        raise HTTPException(403, "Sadece yerel panelden")
+    if origin is not None and origin != str(request.base_url).rstrip("/"):
+        raise HTTPException(403, "Sadece yerel panelden")
+
+    return JSONResponse({"token": CFG["token"]}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/peers")
